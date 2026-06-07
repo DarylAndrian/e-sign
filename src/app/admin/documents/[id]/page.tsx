@@ -250,15 +250,15 @@ export default function DocumentDetail() {
     };
 
     if (loading) {
-        return <div className="max-w-5xl mx-auto px-4 py-8 text-gray-500 dark:text-gray-400">Loading...</div>;
+        return <div className="w-full px-6 py-8 text-gray-500 dark:text-gray-400">Loading...</div>;
     }
 
     if (!doc) {
-        return <div className="max-w-5xl mx-auto px-4 py-8 text-gray-500 dark:text-gray-400">Document not found</div>;
+        return <div className="w-full px-6 py-8 text-gray-500 dark:text-gray-400">Document not found</div>;
     }
 
     return (
-        <div className="max-w-6xl mx-auto px-4 py-8">
+        <div className="w-full px-6 py-8">
             <div className="flex items-center gap-2 mb-2">
                 <Link href="/admin" className="text-blue-600 dark:text-blue-400 hover:underline text-sm">
                     ← Dashboard

@@ -47,6 +47,7 @@ export default function SignViewPage() {
     const pdfCanvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
     const pdfContainerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [pdfPages, setPdfPages] = useState<{ pageNumber: number; width: number; height: number }[]>([]);
+    const renderTaskRef = useRef<any[]>([]);
 
     // Verify and load document
     useEffect(() => {
@@ -76,11 +77,12 @@ export default function SignViewPage() {
         verify();
     }, [linkId, router]);
 
-    // Load PDF pages
+    // Load and render PDF pages (combined into a single effect)
     useEffect(() => {
         if (!data) return;
+        let cancelled = false;
 
-        const loadPdf = async () => {
+        const loadAndRenderPdf = async () => {
             const pdfjsLib = await import("pdfjs-dist");
             pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
@@ -89,33 +91,32 @@ export default function SignViewPage() {
             const docData = await res.json();
 
             const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
+
+            // Collect page dimensions
             const pages: { pageNumber: number; width: number; height: number }[] = [];
             for (let i = 1; i <= pdf.numPages; i++) {
                 const page = await pdf.getPage(i);
                 const viewport = page.getViewport({ scale: 1 });
                 pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
             }
+
+            if (cancelled) return;
             setPdfPages(pages);
-        };
 
-        loadPdf();
-    }, [data]);
+            // Wait for canvases to be available (next tick after state update)
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            if (cancelled) return;
 
-    // Render PDF pages
-    useEffect(() => {
-        if (!data || pdfPages.length === 0) return;
+            // Cancel any previous in-progress renders
+            for (const task of renderTaskRef.current) {
+                try { task.cancel(); } catch { /* ignore */ }
+            }
+            renderTaskRef.current = [];
 
-        const renderPages = async () => {
-            const pdfjsLib = await import("pdfjs-dist");
-            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+            // Render each page
+            for (const pageInfo of pages) {
+                if (cancelled) break;
 
-            const docId = data.document.id;
-            const res = await fetch(`/api/documents/${docId}`);
-            const docData = await res.json();
-
-            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
-
-            for (const pageInfo of pdfPages) {
                 const canvas = pdfCanvasRefs.current.get(pageInfo.pageNumber);
                 if (!canvas) continue;
 
@@ -129,12 +130,22 @@ export default function SignViewPage() {
                 canvas.height = viewport.height;
 
                 const ctx = canvas.getContext("2d")!;
-                await page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]).promise;
+                const renderTask = page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]);
+                renderTaskRef.current.push(renderTask);
+                await renderTask.promise;
             }
         };
 
-        renderPages();
-    }, [data, pdfPages]);
+        loadAndRenderPdf();
+
+        return () => {
+            cancelled = true;
+            for (const task of renderTaskRef.current) {
+                try { task.cancel(); } catch { /* ignore */ }
+            }
+            renderTaskRef.current = [];
+        };
+    }, [data]);
 
     // Signature pad drawing
     const initCanvas = useCallback(() => {
@@ -342,13 +353,13 @@ export default function SignViewPage() {
                                     ref={(el) => {
                                         if (el) pdfContainerRefs.current.set(page.pageNumber, el);
                                     }}
-                                    className="relative inline-block w-full border border-gray-200 dark:border-gray-600"
+                                    className="relative block w-full border border-gray-200 dark:border-gray-600 overflow-visible"
                                 >
                                     <canvas
                                         ref={(el) => {
                                             if (el) pdfCanvasRefs.current.set(page.pageNumber, el);
                                         }}
-                                        className="w-full"
+                                        className="w-full block"
                                     />
 
                                     {/* Show sign field indicators */}
@@ -357,18 +368,24 @@ export default function SignViewPage() {
                                         .map((field, i) => (
                                             <div
                                                 key={i}
-                                                className="absolute border-2 border-dashed flex items-center justify-center"
+                                                className="absolute border-2 border-dashed flex items-center justify-center z-10"
                                                 style={{
                                                     left: `${field.x}%`,
                                                     top: `${field.y}%`,
                                                     width: `${field.width}%`,
                                                     height: `${field.height}%`,
                                                     backgroundColor: signatureDataUrl
-                                                        ? "rgba(16, 185, 129, 0.1)"
-                                                        : "rgba(59, 130, 246, 0.1)",
+                                                        ? "rgba(16, 185, 129, 0.2)"
+                                                        : "rgba(59, 130, 246, 0.15)",
                                                     borderColor: signatureDataUrl
                                                         ? "rgb(16, 185, 129)"
                                                         : "rgb(59, 130, 246)",
+                                                    borderWidth: "2px",
+                                                    borderStyle: "dashed",
+                                                    borderRadius: "4px",
+                                                    minWidth: "60px",
+                                                    minHeight: "30px",
+                                                    animation: signatureDataUrl ? "none" : "pulse 2s ease-in-out infinite",
                                                 }}
                                             >
                                                 {signatureDataUrl ? (
@@ -378,8 +395,8 @@ export default function SignViewPage() {
                                                         className="max-w-full max-h-full object-contain p-1"
                                                     />
                                                 ) : (
-                                                    <span className="text-xs text-blue-500 dark:text-blue-400 font-medium">
-                                                        Signature Area
+                                                    <span className="text-xs text-blue-600 dark:text-blue-300 font-semibold bg-blue-50/80 dark:bg-blue-900/60 px-2 py-1 rounded select-none pointer-events-none">
+                                                        ✍ Signature Area
                                                     </span>
                                                 )}
                                             </div>

@@ -81,17 +81,17 @@ export default function AdminDashboard() {
     };
 
     return (
-        <div className="max-w-5xl mx-auto px-4 py-8">
+        <div className="w-full px-6 py-8">
             <div className="flex items-center justify-between mb-8">
                 <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">E-Sign Dashboard</h1>
                 <div className="flex items-center gap-3">
-                    <ThemeToggle />
                     <button
                         onClick={() => setShowUpload(!showUpload)}
                         className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
                     >
                         {showUpload ? "Cancel" : "Upload PDF"}
                     </button>
+                    <ThemeToggle />
                 </div>
             </div>
 
@@ -141,8 +141,14 @@ export default function AdminDashboard() {
             {loading ? (
                 <div className="text-center py-12 text-gray-500 dark:text-gray-400">Loading...</div>
             ) : documents.length === 0 ? (
-                <div className="text-center py-12 text-gray-500 dark:text-gray-400">
-                    No documents yet. Upload a PDF to get started.
+                <div className="text-center py-12">
+                    <p className="text-gray-500 dark:text-gray-400 mb-4">No documents yet. Upload a PDF to get started.</p>
+                    <button
+                        onClick={() => setShowUpload(true)}
+                        className="px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium"
+                    >
+                        Upload PDF
+                    </button>
                 </div>
             ) : (
                 <div className="space-y-3">
