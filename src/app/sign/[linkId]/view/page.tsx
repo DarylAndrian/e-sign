@@ -40,6 +40,7 @@ export default function SignViewPage() {
     const [activeTab, setActiveTab] = useState<"draw" | "upload">("draw");
     const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
+    const [allSigned, setAllSigned] = useState(false);
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const isDrawingRef = useRef(false);
@@ -77,12 +78,12 @@ export default function SignViewPage() {
         verify();
     }, [linkId, router]);
 
-    // Load and render PDF pages (combined into a single effect)
+    // Load PDF dimensions
     useEffect(() => {
         if (!data) return;
         let cancelled = false;
 
-        const loadAndRenderPdf = async () => {
+        const loadPdfInfo = async () => {
             const pdfjsLib = await import("pdfjs-dist");
             pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
@@ -90,9 +91,11 @@ export default function SignViewPage() {
             const res = await fetch(`/api/documents/${docId}`);
             const docData = await res.json();
 
-            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
+            if (cancelled) return;
 
-            // Collect page dimensions
+            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
+            if (cancelled) return;
+
             const pages: { pageNumber: number; width: number; height: number }[] = [];
             for (let i = 1; i <= pdf.numPages; i++) {
                 const page = await pdf.getPage(i);
@@ -102,10 +105,27 @@ export default function SignViewPage() {
 
             if (cancelled) return;
             setPdfPages(pages);
+        };
 
-            // Wait for canvases to be available (next tick after state update)
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            if (cancelled) return;
+        loadPdfInfo();
+
+        return () => { cancelled = true; };
+    }, [data]);
+
+    // Render PDF pages once canvases are available
+    useEffect(() => {
+        if (!data || pdfPages.length === 0) return;
+        let cancelled = false;
+
+        const renderPages = async () => {
+            const pdfjsLib = await import("pdfjs-dist");
+            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+
+            const docId = data.document.id;
+            const res = await fetch(`/api/documents/${docId}`);
+            const docData = await res.json();
+
+            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
 
             // Cancel any previous in-progress renders
             for (const task of renderTaskRef.current) {
@@ -113,8 +133,7 @@ export default function SignViewPage() {
             }
             renderTaskRef.current = [];
 
-            // Render each page
-            for (const pageInfo of pages) {
+            for (const pageInfo of pdfPages) {
                 if (cancelled) break;
 
                 const canvas = pdfCanvasRefs.current.get(pageInfo.pageNumber);
@@ -136,7 +155,7 @@ export default function SignViewPage() {
             }
         };
 
-        loadAndRenderPdf();
+        renderPages();
 
         return () => {
             cancelled = true;
@@ -145,7 +164,7 @@ export default function SignViewPage() {
             }
             renderTaskRef.current = [];
         };
-    }, [data]);
+    }, [data, pdfPages]);
 
     // Signature pad drawing
     const initCanvas = useCallback(() => {
@@ -243,6 +262,8 @@ export default function SignViewPage() {
         });
 
         if (submitRes.ok) {
+            const result = await submitRes.json();
+            setAllSigned(result.allSigned);
             setSubmitted(true);
         } else {
             const err = await submitRes.json();
@@ -282,15 +303,19 @@ export default function SignViewPage() {
                     <div className="text-4xl mb-4">✅</div>
                     <h1 className="text-xl font-bold text-gray-900 dark:text-gray-100 mb-2">Document Signed!</h1>
                     <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
-                        Your signature has been successfully applied to the document.
+                        {allSigned
+                            ? "Your signature has been successfully applied. All signers have signed — the finalized document is ready."
+                            : "Your signature has been successfully applied. The document is still awaiting signatures from other signers."}
                     </p>
-                    <a
-                        href={`/api/uploads/${data?.document.id}-signed.pdf`}
-                        target="_blank"
-                        className="inline-block px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
-                    >
-                        Download Signed PDF
-                    </a>
+                    {allSigned && (
+                        <a
+                            href={`/api/uploads/${data?.document.id}-signed.pdf`}
+                            target="_blank"
+                            className="inline-block px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
+                        >
+                            Download Signed PDF
+                        </a>
+                    )}
                 </div>
             </div>
         );

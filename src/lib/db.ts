@@ -12,6 +12,7 @@ export interface Document {
   original_pdf_path: string;
   signed_pdf_path: string | null;
   status: 'draft' | 'active' | 'signed';
+  signer_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -32,8 +33,10 @@ export interface SigningLink {
   id: string;
   document_id: string;
   password_hash: string;
+  password_plain: string;
   signer_name: string;
   signer_email: string | null;
+  signer_index: number;
   status: 'pending' | 'signed';
   signature_image_path: string | null;
   signed_at: string | null;
@@ -162,4 +165,16 @@ export async function updateSigningLink(id: string, updates: Partial<SigningLink
   db.signing_links[idx] = { ...db.signing_links[idx], ...updates };
   await writeDb(db);
   return db.signing_links[idx];
+}
+
+export async function deleteSigningLink(id: string): Promise<void> {
+  const db = await readDb();
+  db.signing_links = db.signing_links.filter(l => l.id !== id);
+  await writeDb(db);
+}
+
+export async function deleteSigningLinksByDocument(documentId: string): Promise<void> {
+  const db = await readDb();
+  db.signing_links = db.signing_links.filter(l => l.document_id !== documentId);
+  await writeDb(db);
 }
