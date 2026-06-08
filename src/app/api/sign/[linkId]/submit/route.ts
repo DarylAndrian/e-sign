@@ -66,7 +66,7 @@ export async function POST(
             if (!sigImageBuf) continue;
 
             const fields = await getSignFields(docId);
-            const filteredFields = fields.filter(f => f.signer_index === sl.signer_index);
+            const filteredFields = fields.filter(f => f.signer_index === 0);
 
             if (filteredFields.length === 0) continue;
 

@@ -12,6 +12,7 @@ export async function GET() {
         const links = await getSigningLinks(d.id);
         results.push({
             ...d,
+            signer_count: links.length,
             signed_count: links.filter(l => l.status === 'signed').length,
         });
     }
@@ -23,7 +24,6 @@ export async function POST(request: NextRequest) {
     const formData = await request.formData();
     const title = formData.get("title") as string;
     const file = formData.get("file") as File;
-    const signerCount = formData.get("signer_count") as string;
 
     if (!title || !file) {
         return NextResponse.json({ error: "Title and PDF file are required" }, { status: 400 });
@@ -46,7 +46,6 @@ export async function POST(request: NextRequest) {
         original_pdf_path: fileName,
         signed_pdf_path: null,
         status: "draft",
-        signer_count: parseInt(signerCount) || 1,
         created_at: now,
         updated_at: now,
     };

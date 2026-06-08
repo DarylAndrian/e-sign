@@ -37,15 +37,13 @@ export async function POST(
     // Get document info
     const document = await getDocumentById(link.document_id);
 
-    // Get sign fields for this signer only
-    const allFields = await getSignFields(link.document_id);
-    const fields = allFields.filter(f => f.signer_index === link.signer_index);
+    // Get sign fields for this document (all signers)
+    const fields = await getSignFields(link.document_id);
 
     return NextResponse.json({
         verified: true,
         document: document ? { id: document.id, title: document.title, status: document.status } : null,
         signer_name: link.signer_name,
-        signer_index: link.signer_index,
         fields,
     });
 }
