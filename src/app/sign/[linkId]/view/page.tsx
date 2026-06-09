@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { Logo } from "@/components/Logo";
 
 interface SignField {
     id: string;
@@ -18,12 +19,16 @@ interface DocInfo {
     id: string;
     title: string;
     status: string;
+    signed_pdf_path: string | null;
 }
 
 interface VerifyData {
     verified: boolean;
     document: DocInfo;
-    signer_name: string;
+    signatory_name: string;
+    signer_index: number;
+    status: string;
+    signed_at: string | null;
     fields: SignField[];
 }
 
@@ -47,6 +52,7 @@ export default function SignViewPage() {
     const pdfCanvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
     const pdfContainerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [pdfPages, setPdfPages] = useState<{ pageNumber: number; width: number; height: number }[]>([]);
+    const [pdfReady, setPdfReady] = useState(false);
     const renderTaskRef = useRef<any[]>([]);
 
     // Verify and load document
@@ -77,22 +83,27 @@ export default function SignViewPage() {
         verify();
     }, [linkId, router]);
 
-    // Load and render PDF pages (combined into a single effect)
+    // Load PDF and get page dimensions
     useEffect(() => {
         if (!data) return;
         let cancelled = false;
 
-        const loadAndRenderPdf = async () => {
+        const loadPdf = async () => {
             const pdfjsLib = await import("pdfjs-dist");
             pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 
-            const docId = data.document.id;
-            const res = await fetch(`/api/documents/${docId}`);
-            const docData = await res.json();
+            // Fetch the full document to get the original_pdf_path
+            const docRes = await fetch(`/api/documents/${data.document.id}`);
+            if (!docRes.ok) return;
+            const docData = await docRes.json();
 
-            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${docData.original_pdf_path}` }).promise;
+            // Use signed PDF if all parties signed, otherwise use original
+            const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path
+                ? `/api/uploads/${docData.signed_pdf_path}`
+                : `/api/uploads/${docData.original_pdf_path}`;
 
-            // Collect page dimensions
+            const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
+
             const pages: { pageNumber: number; width: number; height: number }[] = [];
             for (let i = 1; i <= pdf.numPages; i++) {
                 const page = await pdf.getPage(i);
@@ -100,25 +111,55 @@ export default function SignViewPage() {
                 pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
             }
 
-            if (cancelled) return;
-            setPdfPages(pages);
+            if (!cancelled) {
+                setPdfPages(pages);
+                // Wait for React to render the canvas elements
+                await new Promise((resolve) => setTimeout(resolve, 100));
+                setPdfReady(true);
+            }
+        };
 
-            // Wait for canvases to be available (next tick after state update)
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            if (cancelled) return;
+        loadPdf();
 
-            // Cancel any previous in-progress renders
+        return () => {
+            cancelled = true;
+        };
+    }, [data]);
+
+    // Render PDF pages once canvases are ready
+    useEffect(() => {
+        if (!pdfReady || pdfPages.length === 0 || !data) return;
+        let cancelled = false;
+
+        const renderPages = async () => {
+            const pdfjsLib = await import("pdfjs-dist");
+            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+
+            // Re-fetch document for the actual PDF path
+            const docRes = await fetch(`/api/documents/${data.document.id}`);
+            if (!docRes.ok) return;
+            const docData = await docRes.json();
+
+            const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path
+                ? `/api/uploads/${docData.signed_pdf_path}`
+                : `/api/uploads/${docData.original_pdf_path}`;
+
+            const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
+
+            // Cancel any previous renders
             for (const task of renderTaskRef.current) {
                 try { task.cancel(); } catch { /* ignore */ }
             }
             renderTaskRef.current = [];
 
-            // Render each page
-            for (const pageInfo of pages) {
+            for (const pageInfo of pdfPages) {
                 if (cancelled) break;
 
                 const canvas = pdfCanvasRefs.current.get(pageInfo.pageNumber);
-                if (!canvas) continue;
+                if (!canvas) {
+                    console.warn(`Canvas not found for page ${pageInfo.pageNumber}`);
+                    continue;
+                }
 
                 const page = await pdf.getPage(pageInfo.pageNumber);
                 const container = pdfContainerRefs.current.get(pageInfo.pageNumber);
@@ -130,13 +171,15 @@ export default function SignViewPage() {
                 canvas.height = viewport.height;
 
                 const ctx = canvas.getContext("2d")!;
+                if (!ctx) continue;
+
                 const renderTask = page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]);
                 renderTaskRef.current.push(renderTask);
                 await renderTask.promise;
             }
         };
 
-        loadAndRenderPdf();
+        renderPages();
 
         return () => {
             cancelled = true;
@@ -145,7 +188,7 @@ export default function SignViewPage() {
             }
             renderTaskRef.current = [];
         };
-    }, [data]);
+    }, [pdfReady, pdfPages, data]);
 
     // Signature pad drawing
     const initCanvas = useCallback(() => {
@@ -210,7 +253,8 @@ export default function SignViewPage() {
     const acceptDrawnSignature = () => {
         const canvas = canvasRef.current;
         if (!canvas) return;
-        setSignatureDataUrl(canvas.toDataURL("image/png"));
+        const sigData = canvas.toDataURL("image/png");
+        setSignatureDataUrl(sigData);
         setShowSignatureModal(false);
     };
 
@@ -219,7 +263,8 @@ export default function SignViewPage() {
         if (!file) return;
         const reader = new FileReader();
         reader.onload = () => {
-            setSignatureDataUrl(reader.result as string);
+            const sigData = reader.result as string;
+            setSignatureDataUrl(sigData);
             setShowSignatureModal(false);
         };
         reader.readAsDataURL(file);
@@ -254,7 +299,13 @@ export default function SignViewPage() {
     if (loading) {
         return (
             <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-                <div className="text-gray-500 dark:text-gray-400">Loading document...</div>
+                <div className="flex flex-col items-center gap-3">
+                    <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading document...</span>
+                </div>
             </div>
         );
     }
@@ -298,18 +349,40 @@ export default function SignViewPage() {
 
     if (!data) return null;
 
+    // If this signatory has already signed, show them a read-only view with a message
+    const alreadySigned = data.status === "signed";
+
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900">
-            <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3">
-                <div className="max-w-4xl mx-auto flex items-center justify-between">
-                    <div>
-                        <h1 className="text-lg font-bold text-gray-900 dark:text-gray-100">{data.document.title}</h1>
-                        <p className="text-sm text-gray-500 dark:text-gray-400">
-                            Signing as: <span className="font-medium">{data.signer_name}</span>
-                        </p>
+        <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
+            <header className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 sticky top-0 z-30 shadow-sm backdrop-blur-md bg-opacity-95 dark:bg-opacity-95">
+                <div className="max-w-5xl mx-auto flex items-center justify-between">
+                    <div className="flex items-center gap-4">
+                        <Logo size="sm" showText={true} />
+                        <div className="h-8 w-px bg-gray-200 dark:bg-gray-700 hidden sm:block"></div>
+                        <div className="hidden sm:block">
+                            <h1 className="text-base font-bold text-gray-900 dark:text-gray-100 max-w-md truncate" title={data.document.title}>
+                                {data.document.title}
+                            </h1>
+                            <p className="text-xs text-gray-500 dark:text-gray-400">
+                                {alreadySigned ? (
+                                    <>
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">✓ Already signed</span>
+                                        {data.signed_at && (
+                                            <span className="ml-1 text-[10px] text-gray-400">
+                                                ({new Date(data.signed_at).toLocaleDateString()})
+                                            </span>
+                                        )}
+                                    </>
+                                ) : (
+                                    <>
+                                        Signing as: <span className="font-semibold text-indigo-600 dark:text-teal-400">{data.signatory_name}</span>
+                                    </>
+                                )}
+                            </p>
+                        </div>
                     </div>
                     <div className="flex items-center gap-3">
-                        {signatureDataUrl && (
+                        {!alreadySigned && signatureDataUrl && (
                             <div className="flex items-center gap-2">
                                 <img
                                     src={signatureDataUrl}
@@ -319,20 +392,24 @@ export default function SignViewPage() {
                                 <span className="text-sm text-green-600 dark:text-green-400">✓ Signature ready</span>
                             </div>
                         )}
-                        <button
-                            onClick={() => setShowSignatureModal(true)}
-                            className="px-4 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700"
-                        >
-                            {signatureDataUrl ? "Redo Signature" : "Sign"}
-                        </button>
-                        {signatureDataUrl && (
-                            <button
-                                onClick={handleSubmit}
-                                disabled={submitting}
-                                className="px-4 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700 disabled:opacity-50"
-                            >
-                                {submitting ? "Submitting..." : "Done — Submit"}
-                            </button>
+                        {!alreadySigned && (
+                            <>
+                                <button
+                                    onClick={() => setShowSignatureModal(true)}
+                                    className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-lg text-sm font-medium shadow-sm hover:shadow transition-all duration-200 cursor-pointer"
+                                >
+                                    {signatureDataUrl ? "Redo Signature" : "Add Signature"}
+                                </button>
+                                {signatureDataUrl && (
+                                    <button
+                                        onClick={handleSubmit}
+                                        disabled={submitting}
+                                        className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg text-sm font-semibold shadow-sm hover:shadow-md disabled:opacity-50 transition-all duration-200 cursor-pointer"
+                                    >
+                                        {submitting ? "Submitting..." : "Submit Signature"}
+                                    </button>
+                                )}
+                            </>
                         )}
                         <ThemeToggle />
                     </div>
@@ -340,10 +417,40 @@ export default function SignViewPage() {
             </header>
 
             <main className="max-w-4xl mx-auto px-4 py-6">
+                {alreadySigned && (
+                    <div className="mb-4 p-4 bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-800 rounded-lg">
+                        <div className="flex items-center gap-2">
+                            <span className="text-green-600 dark:text-green-400 text-lg">✅</span>
+                            <div>
+                                <p className="text-sm font-medium text-green-800 dark:text-green-200">
+                                    You have already signed this document as &ldquo;{data.signatory_name}&rdquo;
+                                </p>
+                                <p className="text-xs text-green-600 dark:text-green-400 mt-1">
+                                    {data.document.status === "signed"
+                                        ? "All parties have signed. You can view the final signed document below."
+                                        : "Waiting for other signatories to complete their signatures. You can review the document below."}
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
                 <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
                     <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                        Review the document below. Your signature will be placed in the highlighted areas.
+                        {alreadySigned
+                            ? "Review the document below."
+                            : "Review the document below. Your signature will be placed in the highlighted areas."}
                     </p>
+
+                    {pdfPages.length === 0 && (
+                        <div className="flex flex-col items-center justify-center py-12 gap-3">
+                            <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
+                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                            </svg>
+                            <span className="text-sm text-gray-400 dark:text-gray-500">Loading PDF...</span>
+                        </div>
+                    )}
 
                     <div className="space-y-6">
                         {pdfPages.map((page) => (
@@ -354,6 +461,7 @@ export default function SignViewPage() {
                                         if (el) pdfContainerRefs.current.set(page.pageNumber, el);
                                     }}
                                     className="relative block w-full border border-gray-200 dark:border-gray-600 overflow-visible"
+                                    style={{ minHeight: "200px" }}
                                 >
                                     <canvas
                                         ref={(el) => {
@@ -362,9 +470,9 @@ export default function SignViewPage() {
                                         className="w-full block"
                                     />
 
-                                    {/* Show sign field indicators */}
-                                    {data.fields
-                                        .filter((f) => f.page_number === page.pageNumber)
+                                    {/* Show sign field indicators - only show current signer's fields */}
+                                    {data.document.status !== "signed" && data.fields
+                                        .filter((f) => f.page_number === page.pageNumber && f.signer_index === data.signer_index)
                                         .map((field, i) => (
                                             <div
                                                 key={i}
@@ -374,26 +482,34 @@ export default function SignViewPage() {
                                                     top: `${field.y}%`,
                                                     width: `${field.width}%`,
                                                     height: `${field.height}%`,
-                                                    backgroundColor: signatureDataUrl
+                                                    backgroundColor: signatureDataUrl && !alreadySigned
                                                         ? "rgba(16, 185, 129, 0.2)"
-                                                        : "rgba(59, 130, 246, 0.15)",
-                                                    borderColor: signatureDataUrl
+                                                        : alreadySigned
+                                                            ? "rgba(107, 114, 128, 0.1)"
+                                                            : "rgba(59, 130, 246, 0.15)",
+                                                    borderColor: signatureDataUrl && !alreadySigned
                                                         ? "rgb(16, 185, 129)"
-                                                        : "rgb(59, 130, 246)",
+                                                        : alreadySigned
+                                                            ? "rgb(107, 114, 128)"
+                                                            : "rgb(59, 130, 246)",
                                                     borderWidth: "2px",
                                                     borderStyle: "dashed",
                                                     borderRadius: "4px",
                                                     minWidth: "60px",
                                                     minHeight: "30px",
-                                                    animation: signatureDataUrl ? "none" : "pulse 2s ease-in-out infinite",
+                                                    animation: !signatureDataUrl && !alreadySigned ? "pulse 2s ease-in-out infinite" : "none",
                                                 }}
                                             >
-                                                {signatureDataUrl ? (
+                                                {signatureDataUrl && !alreadySigned ? (
                                                     <img
                                                         src={signatureDataUrl}
                                                         alt="Preview"
                                                         className="max-w-full max-h-full object-contain p-1"
                                                     />
+                                                ) : alreadySigned ? (
+                                                    <span className="text-xs text-gray-500 dark:text-gray-400 font-semibold bg-gray-50/80 dark:bg-gray-700/60 px-2 py-1 rounded select-none pointer-events-none">
+                                                        ✍ Signatory #{field.signer_index}
+                                                    </span>
                                                 ) : (
                                                     <span className="text-xs text-blue-600 dark:text-blue-300 font-semibold bg-blue-50/80 dark:bg-blue-900/60 px-2 py-1 rounded select-none pointer-events-none">
                                                         ✍ Signature Area
@@ -409,7 +525,7 @@ export default function SignViewPage() {
             </main>
 
             {/* Signature Modal */}
-            {showSignatureModal && (
+            {!alreadySigned && showSignatureModal && (
                 <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
                     <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-lg w-full mx-4">
                         <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-4">Create Your Signature</h3>

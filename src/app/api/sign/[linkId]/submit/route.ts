@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getSigningLinkById, getDocumentById, getSignFields, getSigningLinks, updateSigningLink, updateDocument } from "@/lib/db";
+import { getSigningLinkById, getDocumentById, getSignFields, getSigningLinks, updateSigningLink, updateDocument, createAuditLog } from "@/lib/db";
+import type { AuditLog } from "@/lib/db";
 import { overlaySignatureOnPdf } from "@/lib/pdf";
 import { generateId } from "@/lib/utils";
 import { storeFile, getFile } from "@/lib/storage";
@@ -20,6 +21,11 @@ export async function POST(
         return NextResponse.json({ error: "Document already signed" }, { status: 400 });
     }
 
+    // Check expiry
+    if (link.expires_at && new Date(link.expires_at) < new Date()) {
+        return NextResponse.json({ error: "Signing link has expired" }, { status: 400 });
+    }
+
     const formData = await request.formData();
     const signature = formData.get("signature") as File;
 
@@ -33,12 +39,25 @@ export async function POST(
     const sigBytes = await signature.arrayBuffer();
     await storeFile(sigFileName, Buffer.from(sigBytes));
 
+    const now = new Date().toISOString();
+
     // Update the signing link
     await updateSigningLink(linkId, {
         status: "signed",
         signature_image_path: sigFileName,
-        signed_at: new Date().toISOString(),
+        signed_at: now,
     });
+
+    // Audit log for signing
+    const signAuditLog: AuditLog = {
+        id: generateId(),
+        document_id: link.document_id,
+        action: 'document_signed',
+        details: `"${link.signatory_name}" (index ${link.signer_index}) signed the document.`,
+        actor: link.signatory_name,
+        created_at: now,
+    };
+    await createAuditLog(signAuditLog);
 
     // Check if all signers for this document have signed
     const docId = link.document_id;
@@ -58,15 +77,15 @@ export async function POST(
         }
         let currentPdfBytes: Uint8Array<ArrayBuffer> = new Uint8Array(originalPdf);
 
-        // For each signed link, overlay their signature
+        // For each signed link, overlay their signature on their assigned fields
+        const fields = await getSignFields(docId);
         const signedLinks = allLinks.filter(l => l.status === "signed");
         for (const sl of signedLinks) {
             if (!sl.signature_image_path) continue;
             const sigImageBuf = await getFile(sl.signature_image_path);
             if (!sigImageBuf) continue;
 
-            const fields = await getSignFields(docId);
-            const filteredFields = fields.filter(f => f.signer_index === 0);
+            const filteredFields = fields.filter(f => f.signer_index === sl.signer_index);
 
             if (filteredFields.length === 0) continue;
 
@@ -91,6 +110,17 @@ export async function POST(
             signed_pdf_path: signedFileName,
             status: "signed",
         });
+
+        // Audit log for all signed
+        const completeAuditLog: AuditLog = {
+            id: generateId(),
+            document_id: docId,
+            action: 'all_signed',
+            details: `All signatories have signed. Final PDF generated.`,
+            actor: 'system',
+            created_at: new Date().toISOString(),
+        };
+        await createAuditLog(completeAuditLog);
     }
 
     return NextResponse.json({ success: true, allSigned });

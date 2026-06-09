@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSignFields, createSignField, deleteSignFields, updateDocument } from "@/lib/db";
-import type { SignField } from "@/lib/db";
+import { getDocumentById, getSignFields, createSignField, deleteSignFields, updateDocument, createAuditLog } from "@/lib/db";
+import type { SignField, AuditLog } from "@/lib/db";
 import { generateId } from "@/lib/utils";
 
 // GET /api/documents/:id/fields - Get sign fields for a document
@@ -56,6 +56,7 @@ export async function POST(
             height: field.height,
             signer_index: field.signer_index,
             created_at: now,
+            is_locked: false,
         };
         await createSignField(newField);
     }
@@ -64,6 +65,17 @@ export async function POST(
     if (document.status === 'draft') {
         await updateDocument(id, { status: 'active' });
     }
+
+    // Audit log
+    const auditLog: AuditLog = {
+        id: generateId(),
+        document_id: id,
+        action: 'fields_saved',
+        details: `${fields.length} sign field(s) saved.`,
+        actor: 'admin',
+        created_at: now,
+    };
+    await createAuditLog(auditLog);
 
     const updatedFields = await getSignFields(id);
     return NextResponse.json(updatedFields);

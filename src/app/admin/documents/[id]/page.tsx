@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -13,22 +13,27 @@ interface SignField {
     width: number;
     height: number;
     signer_index: number;
+    is_locked?: boolean;
 }
 
 interface SigningLink {
     id: string;
-    signer_name: string;
-    signer_email: string;
+    signatory_name: string;
+    signatory_email: string | null;
+    signer_index: number;
     status: string;
     signed_at: string | null;
     password?: string;
     created_at: string;
+    expires_at: string | null;
+    is_expired?: boolean;
 }
 
 interface DocData {
     id: string;
     title: string;
     status: string;
+    signatory_count: number;
     original_pdf_path: string;
     signed_pdf_path: string | null;
     fields: SignField[];
@@ -50,19 +55,29 @@ export default function DocumentDetail() {
     const [drawingField, setDrawingField] = useState<SignField | null>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
-    const [signerIndex, setSignerIndex] = useState(0);
-    const [signerName, setSignerName] = useState("");
+    const [signerIndex, setSignerIndex] = useState(1);
+    const [hasAutoSelectedSigner, setHasAutoSelectedSigner] = useState(false);
+    const [signatoryName, setSignatoryName] = useState("");
+    const [signatoryCount, setSignatoryCount] = useState(0);
+    const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const fieldSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const [fieldsSaving, setFieldsSaving] = useState(false);
+    const [fieldsSaved, setFieldsSaved] = useState(false);
     const [createdLink, setCreatedLink] = useState<SigningLink & { password: string } | null>(null);
     const [showLinkModal, setShowLinkModal] = useState(false);
     const [copiedField, setCopiedField] = useState<string | null>(null);
+    const [password, setPassword] = useState("");
+    const [showPassword, setShowPassword] = useState(false);
     const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
     const containerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+    const fieldsModifiedByUserRef = useRef(false);
 
     const fetchDoc = useCallback(async () => {
         const res = await fetch(`/api/documents/${docId}`);
         if (res.ok) {
             const data = await res.json();
             setDoc(data);
+            setSignatoryCount(data.signatory_count || 0);
         }
         setLoading(false);
     }, [docId]);
@@ -70,6 +85,28 @@ export default function DocumentDetail() {
     useEffect(() => {
         fetchDoc();
     }, [fetchDoc]);
+
+    // Auto-select the first signer index that doesn't have an active link
+    useEffect(() => {
+        if (!doc || hasAutoSelectedSigner) return;
+
+        const isLocked = (index: number) =>
+            doc.links.some(
+                (l) => l.signer_index === index && l.status === "pending" && !l.is_expired
+            );
+
+        // If the current signerIndex is locked, find the first unlocked one
+        if (isLocked(signerIndex)) {
+            const count = Math.max(signatoryCount, 1);
+            for (let i = 1; i <= count; i++) {
+                if (!isLocked(i)) {
+                    setSignerIndex(i);
+                    break;
+                }
+            }
+        }
+        setHasAutoSelectedSigner(true);
+    }, [doc, signerIndex, signatoryCount, hasAutoSelectedSigner]);
 
     // Load PDF and get page dimensions
     useEffect(() => {
@@ -132,8 +169,17 @@ export default function DocumentDetail() {
         return { x, y };
     };
 
+    // Check if a signer index has an active (non-expired, non-signed) link
+    const isSignerIndexLocked = (index: number) => {
+        if (!doc) return false;
+        return doc.links.some(
+            (l) => l.signer_index === index && l.status === "pending" && !l.is_expired
+        );
+    };
+
     const handleMouseDown = (e: React.MouseEvent, pageNumber: number) => {
         if (doc?.status === "signed") return;
+        if (isSignerIndexLocked(signerIndex)) return;
         const pos = getRelativePosition(e, pageNumber);
         setDrawStart(pos);
         setIsDrawing(true);
@@ -171,6 +217,7 @@ export default function DocumentDetail() {
 
         // Only add if the rectangle is big enough
         if (drawingField.width > 1 && drawingField.height > 1) {
+            fieldsModifiedByUserRef.current = true;
             setDoc((prev) => {
                 if (!prev) return prev;
                 return {
@@ -183,6 +230,9 @@ export default function DocumentDetail() {
     };
 
     const removeField = (index: number) => {
+        const field = doc?.fields[index];
+        if (field?.is_locked) return;
+        fieldsModifiedByUserRef.current = true;
         setDoc((prev) => {
             if (!prev) return prev;
             return {
@@ -192,31 +242,119 @@ export default function DocumentDetail() {
         });
     };
 
-    const saveFields = async () => {
-        if (!doc) return;
+    const saveFields = useCallback(async (fields: SignField[]) => {
+        setFieldsSaving(true);
+        setFieldsSaved(false);
         const res = await fetch(`/api/documents/${docId}/fields`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ fields: doc.fields }),
+            body: JSON.stringify({ fields }),
         });
         if (res.ok) {
-            alert("Sign fields saved!");
+            setFieldsSaving(false);
+            setFieldsSaved(true);
+            setTimeout(() => setFieldsSaved(false), 2000);
+            fetchDoc();
+        } else {
+            setFieldsSaving(false);
+        }
+    }, [docId, fetchDoc]);
+
+    // Auto-save fields when they change (debounced)
+    useEffect(() => {
+        if (!doc) return;
+        // Only save if fields were modified by the user (not on initial load or server refetch)
+        if (!fieldsModifiedByUserRef.current) return;
+
+        if (fieldSaveTimeoutRef.current) {
+            clearTimeout(fieldSaveTimeoutRef.current);
+        }
+        fieldSaveTimeoutRef.current = setTimeout(() => {
+            fieldsModifiedByUserRef.current = false;
+            saveFields(doc.fields);
+        }, 1000);
+
+        return () => {
+            if (fieldSaveTimeoutRef.current) {
+                clearTimeout(fieldSaveTimeoutRef.current);
+            }
+        };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [doc?.fields]);
+
+    const saveSignatoryCount = useCallback(async (count: number) => {
+        const res = await fetch(`/api/documents/${docId}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ signatory_count: count }),
+        });
+        if (res.ok) {
             fetchDoc();
         }
+    }, [docId, fetchDoc]);
+
+    // Debounced auto-save when signatoryCount changes
+    useEffect(() => {
+        if (!doc) return;
+        if (signatoryCount === doc.signatory_count) return;
+        if (signatoryCount < 1) return;
+
+        if (saveTimeoutRef.current) {
+            clearTimeout(saveTimeoutRef.current);
+        }
+        saveTimeoutRef.current = setTimeout(() => {
+            saveSignatoryCount(signatoryCount);
+        }, 500);
+
+        return () => {
+            if (saveTimeoutRef.current) {
+                clearTimeout(saveTimeoutRef.current);
+            }
+        };
+    }, [signatoryCount, doc, saveSignatoryCount]);
+
+    const generateAutoPassword = () => {
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%&*";
+        let result = "";
+        for (let i = 0; i < 16; i++) {
+            result += chars.charAt(Math.floor(Math.random() * chars.length));
+        }
+        setPassword(result);
+        setShowPassword(true);
     };
 
     const createSigningLink = async () => {
+        if (!signatoryName.trim()) {
+            alert("Please enter a signatory name.");
+            return;
+        }
+
         const res = await fetch(`/api/documents/${docId}/links`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ signer_name: signerName || "Signer" }),
+            body: JSON.stringify({
+                signatory_name: signatoryName,
+                signer_index: signerIndex,
+                password: password || undefined,
+            }),
         });
         if (res.ok) {
             const data = await res.json();
             setCreatedLink(data);
             setShowLinkModal(true);
-            setSignerName("");
-            setSignerIndex((i) => i + 1);
+            setSignatoryName("");
+            setPassword("");
+            setShowPassword(false);
+            fetchDoc();
+        }
+    };
+
+    const expireLink = async (linkId: string) => {
+        if (!confirm("This will expire the signing link and unlock the fields for this signatory. Continue?")) return;
+        const res = await fetch(`/api/documents/${docId}/links/${linkId}`, {
+            method: "PATCH",
+        });
+        if (res.ok) {
             fetchDoc();
         }
     };
@@ -250,11 +388,30 @@ export default function DocumentDetail() {
     };
 
     if (loading) {
-        return <div className="w-full px-6 py-8 text-gray-500 dark:text-gray-400">Loading...</div>;
+        return (
+            <div className="w-full px-6 py-8">
+                <div className="flex flex-col items-center justify-center py-16 gap-3">
+                    <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                    </svg>
+                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading document...</span>
+                </div>
+            </div>
+        );
     }
 
     if (!doc) {
-        return <div className="w-full px-6 py-8 text-gray-500 dark:text-gray-400">Document not found</div>;
+        return (
+            <div className="w-full px-6 py-8">
+                <div className="flex flex-col items-center justify-center py-16 gap-3">
+                    <svg className="h-12 w-12 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                    <span className="text-gray-500 dark:text-gray-400">Document not found</span>
+                </div>
+            </div>
+        );
     }
 
     return (
@@ -298,18 +455,27 @@ export default function DocumentDetail() {
                         <div className="flex items-center justify-between mb-3">
                             <h2 className="font-semibold text-gray-800 dark:text-gray-200">PDF Preview — Draw Signature Areas</h2>
                             <div className="flex items-center gap-2">
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Assign to Signer #:</label>
-                                <input
-                                    type="number"
-                                    min={0}
+                                <label className="text-sm text-gray-600 dark:text-gray-400">Assign to Signatory #:</label>
+                                <select
                                     value={signerIndex}
-                                    onChange={(e) => setSignerIndex(parseInt(e.target.value) || 0)}
-                                    className="w-16 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                />
+                                    onChange={(e) => setSignerIndex(parseInt(e.target.value))}
+                                    className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
+                                >
+                                    {Array.from({ length: Math.max(signatoryCount, 1) }, (_, i) => (
+                                        <option key={i + 1} value={i + 1}>
+                                            #{i + 1}{isSignerIndexLocked(i + 1) ? " 🔒" : ""}
+                                        </option>
+                                    ))}
+                                </select>
                             </div>
                         </div>
                         <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                            Click and drag on the PDF to draw a rectangle for the signature area. Set the signer index before drawing.
+                            Click and drag on the PDF to draw a rectangle for the signature area. Set the signatory index before drawing.
+                            {isSignerIndexLocked(signerIndex) && (
+                                <span className="text-amber-600 dark:text-amber-400 ml-1">
+                                    ⚠️ This signatory has an active signing link. Expire the link first to edit fields.
+                                </span>
+                            )}
                         </p>
 
                         <div className="space-y-6">
@@ -321,7 +487,7 @@ export default function DocumentDetail() {
                                             if (el) containerRefs.current.set(page.pageNumber, el);
                                         }}
                                         className="relative inline-block w-full border border-gray-200 dark:border-gray-600"
-                                        style={{ cursor: doc.status !== "signed" ? "crosshair" : "default" }}
+                                        style={{ cursor: doc.status !== "signed" && !isSignerIndexLocked(signerIndex) ? "crosshair" : "default" }}
                                     >
                                         <canvas
                                             ref={(el) => {
@@ -348,13 +514,14 @@ export default function DocumentDetail() {
                                                         height: `${field.height}%`,
                                                         backgroundColor: getSignerColor(field.signer_index),
                                                         borderColor: getSignerBorderColor(field.signer_index),
+                                                        opacity: field.is_locked ? 0.7 : 1,
                                                     }}
-                                                    title={`Signer #${field.signer_index} — Click X to remove`}
+                                                    title={`Signatory #${field.signer_index}${field.is_locked ? " (locked)" : ""} — Click × to remove`}
                                                 >
                                                     <span className="text-xs font-bold opacity-60">
-                                                        #{field.signer_index}
+                                                        #{field.signer_index}{field.is_locked ? " 🔒" : ""}
                                                     </span>
-                                                    {doc.status !== "signed" && (
+                                                    {doc.status !== "signed" && !field.is_locked && (
                                                         <button
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
@@ -392,6 +559,25 @@ export default function DocumentDetail() {
 
                 {/* Sidebar */}
                 <div className="space-y-4">
+                    {/* Signatory Count */}
+                    <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
+                        <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">Signatory Setup</h3>
+                        <div className="flex items-center gap-2">
+                            <label className="text-sm text-gray-600 dark:text-gray-400 whitespace-nowrap">Number of Signatories:</label>
+                            <input
+                                type="number"
+                                min={1}
+                                max={20}
+                                value={signatoryCount}
+                                onChange={(e) => setSignatoryCount(parseInt(e.target.value) || 0)}
+                                className="w-20 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
+                            />
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                            Set how many people need to sign this document. Auto-saved on change.
+                        </p>
+                    </div>
+
                     {/* Sign Fields */}
                     <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
                         <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">
@@ -405,11 +591,14 @@ export default function DocumentDetail() {
                                     <li key={i} className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-700 rounded">
                                         <span>
                                             <span className="font-medium" style={{ color: getSignerBorderColor(f.signer_index) }}>
-                                                Signer #{f.signer_index}
+                                                Signatory #{f.signer_index}
                                             </span>
                                             {` — Page ${f.page_number}`}
+                                            {f.is_locked && (
+                                                <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">🔒</span>
+                                            )}
                                         </span>
-                                        {doc.status !== "signed" && (
+                                        {doc.status !== "signed" && !f.is_locked && (
                                             <button
                                                 onClick={() => removeField(i)}
                                                 className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
@@ -422,12 +611,21 @@ export default function DocumentDetail() {
                             </ul>
                         )}
                         {doc.status !== "signed" && doc.fields.length > 0 && (
-                            <button
-                                onClick={saveFields}
-                                className="mt-3 w-full px-3 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700"
-                            >
-                                Save Fields
-                            </button>
+                            <div className="mt-3 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
+                                {fieldsSaving ? (
+                                    <>
+                                        <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
+                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                                        </svg>
+                                        Saving fields...
+                                    </>
+                                ) : fieldsSaved ? (
+                                    <span className="text-green-600 dark:text-green-400">✓ Fields auto-saved</span>
+                                ) : (
+                                    <span>Fields auto-save on change</span>
+                                )}
+                            </div>
                         )}
                     </div>
 
@@ -437,30 +635,76 @@ export default function DocumentDetail() {
                             <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">Create Signing Link</h3>
                             <div className="space-y-3">
                                 <div>
-                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signer Name</label>
+                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signatory Name</label>
                                     <input
                                         type="text"
-                                        value={signerName}
-                                        onChange={(e) => setSignerName(e.target.value)}
+                                        value={signatoryName}
+                                        onChange={(e) => setSignatoryName(e.target.value)}
                                         placeholder="e.g., John Doe"
                                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
                                     />
                                 </div>
                                 <div>
-                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signer Index (matches field assignment)</label>
-                                    <input
-                                        type="number"
-                                        min={0}
+                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signatory Index</label>
+                                    <select
                                         value={signerIndex}
-                                        onChange={(e) => setSignerIndex(parseInt(e.target.value) || 0)}
+                                        onChange={(e) => setSignerIndex(parseInt(e.target.value))}
                                         className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                    />
+                                    >
+                                        {Array.from({ length: Math.max(signatoryCount, 1) }, (_, i) => (
+                                            <option key={i + 1} value={i + 1} disabled={isSignerIndexLocked(i + 1)}>
+                                                Signatory #{i + 1}{isSignerIndexLocked(i + 1) ? " (link active)" : ""}
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label className="text-sm text-gray-600 dark:text-gray-400">Password</label>
+                                    <div className="flex gap-2">
+                                        <div className="relative flex-1">
+                                            <input
+                                                type={showPassword ? "text" : "password"}
+                                                value={password}
+                                                onChange={(e) => setPassword(e.target.value)}
+                                                placeholder="Enter password or auto-generate"
+                                                className="w-full px-3 py-2 pr-10 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
+                                            />
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowPassword(!showPassword)}
+                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                                            >
+                                                {showPassword ? (
+                                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
+                                                    </svg>
+                                                ) : (
+                                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
+                                                    </svg>
+                                                )}
+                                            </button>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={generateAutoPassword}
+                                            className="px-3 py-2 bg-amber-500 text-white rounded-md text-sm hover:bg-amber-600 whitespace-nowrap"
+                                            title="Auto-generate a secure password"
+                                        >
+                                            🔑 Auto
+                                        </button>
+                                    </div>
+                                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                                        Leave empty to auto-generate. Or type your own password.
+                                    </p>
                                 </div>
                                 <button
                                     onClick={createSigningLink}
-                                    className="w-full px-3 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700"
+                                    disabled={isSignerIndexLocked(signerIndex)}
+                                    className="w-full px-3 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    Generate Link
+                                    {isSignerIndexLocked(signerIndex) ? "Link Already Active" : "Generate Link"}
                                 </button>
                             </div>
                         </div>
@@ -477,38 +721,58 @@ export default function DocumentDetail() {
                             <ul className="space-y-3">
                                 {doc.links.map((link) => (
                                     <li key={link.id} className="p-3 bg-gray-50 dark:bg-gray-700 rounded text-sm">
-                                        <div className="font-medium text-gray-800 dark:text-gray-200">{link.signer_name}</div>
-                                        <div className="text-gray-500 dark:text-gray-400 text-xs mt-1">
-                                            Status:{" "}
-                                            <span
-                                                className={
-                                                    link.status === "signed"
-                                                        ? "text-green-600 dark:text-green-400 font-medium"
-                                                        : "text-amber-600 dark:text-amber-400"
-                                                }
-                                            >
-                                                {link.status}
-                                            </span>
-                                        </div>
-                                        {link.signed_at && (
-                                            <div className="text-gray-400 dark:text-gray-500 text-xs">
-                                                Signed: {new Date(link.signed_at).toLocaleString()}
+                                        <div className="flex items-center justify-between">
+                                            <div>
+                                                <div className="font-medium text-gray-800 dark:text-gray-200">
+                                                    {link.signatory_name}
+                                                    <span className="ml-2 text-xs text-gray-400">#{link.signer_index}</span>
+                                                </div>
+                                                <div className="text-gray-500 dark:text-gray-400 text-xs mt-1">
+                                                    Status:{" "}
+                                                    <span
+                                                        className={
+                                                            link.is_expired
+                                                                ? "text-red-600 dark:text-red-400 font-medium"
+                                                                : link.status === "signed"
+                                                                    ? "text-green-600 dark:text-green-400 font-medium"
+                                                                    : "text-amber-600 dark:text-amber-400"
+                                                        }
+                                                    >
+                                                        {link.is_expired ? "expired" : link.status}
+                                                    </span>
+                                                </div>
+                                                {link.signed_at && (
+                                                    <div className="text-gray-400 dark:text-gray-500 text-xs">
+                                                        Signed: {new Date(link.signed_at).toLocaleString()}
+                                                    </div>
+                                                )}
                                             </div>
-                                        )}
+                                            {doc.status !== "signed" && link.status === "pending" && !link.is_expired && (
+                                                <button
+                                                    onClick={() => expireLink(link.id)}
+                                                    className="px-2 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded border border-red-300 dark:border-red-700"
+                                                    title="Expire this signing link (cancel it) and unlock fields for editing"
+                                                >
+                                                    ✕ Cancel
+                                                </button>
+                                            )}
+                                        </div>
                                         <div className="mt-2 flex flex-col gap-1">
-                                            <button
-                                                onClick={() =>
-                                                    copyToClipboard(
-                                                        `${window.location.origin}/sign/${link.id}`,
-                                                        `link-${link.id}`
-                                                    )
-                                                }
-                                                className="text-blue-600 dark:text-blue-400 hover:underline text-xs text-left"
-                                            >
-                                                {copiedField === `link-${link.id}`
-                                                    ? "✓ Copied!"
-                                                    : "Copy signing link"}
-                                            </button>
+                                            {!link.is_expired && link.status === "pending" && (
+                                                <button
+                                                    onClick={() =>
+                                                        copyToClipboard(
+                                                            `${window.location.origin}/sign/${link.id}`,
+                                                            `link-${link.id}`
+                                                        )
+                                                    }
+                                                    className="text-blue-600 dark:text-blue-400 hover:underline text-xs text-left"
+                                                >
+                                                    {copiedField === `link-${link.id}`
+                                                        ? "✓ Copied!"
+                                                        : "Copy signing link"}
+                                                </button>
+                                            )}
                                         </div>
                                     </li>
                                 ))}
@@ -527,8 +791,8 @@ export default function DocumentDetail() {
                         </h3>
                         <div className="space-y-3">
                             <div>
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Signer</label>
-                                <p className="font-medium text-gray-800 dark:text-gray-200">{createdLink.signer_name}</p>
+                                <label className="text-sm text-gray-600 dark:text-gray-400">Signatory</label>
+                                <p className="font-medium text-gray-800 dark:text-gray-200">{createdLink.signatory_name}</p>
                             </div>
                             <div>
                                 <label className="text-sm text-gray-600 dark:text-gray-400">Signing Link</label>

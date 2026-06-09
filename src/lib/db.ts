@@ -12,6 +12,7 @@ export interface Document {
   original_pdf_path: string;
   signed_pdf_path: string | null;
   status: 'draft' | 'active' | 'signed';
+  signatory_count: number;
   created_at: string;
   updated_at: string;
 }
@@ -26,14 +27,16 @@ export interface SignField {
   height: number;
   signer_index: number;
   created_at: string;
+  is_locked: boolean;
 }
 
 export interface SigningLink {
   id: string;
   document_id: string;
   password_hash: string;
-  signer_name: string;
-  signer_email: string | null;
+  signatory_name: string;
+  signatory_email: string | null;
+  signer_index: number;
   status: 'pending' | 'signed';
   signature_image_path: string | null;
   signed_at: string | null;
@@ -41,13 +44,23 @@ export interface SigningLink {
   expires_at: string | null;
 }
 
+export interface AuditLog {
+  id: string;
+  document_id: string;
+  action: string;
+  details: string;
+  actor: string;
+  created_at: string;
+}
+
 interface Database {
   documents: Document[];
   sign_fields: SignField[];
   signing_links: SigningLink[];
+  audit_logs: AuditLog[];
 }
 
-const emptyDb: Database = { documents: [], sign_fields: [], signing_links: [] };
+const emptyDb: Database = { documents: [], sign_fields: [], signing_links: [], audit_logs: [] };
 
 async function readDb(): Promise<Database> {
   if (isNetlify) {
@@ -131,10 +144,25 @@ export async function createSignField(field: SignField): Promise<SignField> {
   return field;
 }
 
+export async function deleteSignField(id: string): Promise<void> {
+  const db = await readDb();
+  db.sign_fields = db.sign_fields.filter(f => f.id !== id);
+  await writeDb(db);
+}
+
 export async function deleteSignFields(documentId: string): Promise<void> {
   const db = await readDb();
   db.sign_fields = db.sign_fields.filter(f => f.document_id !== documentId);
   await writeDb(db);
+}
+
+export async function updateSignField(id: string, updates: Partial<SignField>): Promise<SignField | undefined> {
+  const db = await readDb();
+  const idx = db.sign_fields.findIndex(f => f.id === id);
+  if (idx === -1) return undefined;
+  db.sign_fields[idx] = { ...db.sign_fields[idx], ...updates };
+  await writeDb(db);
+  return db.sign_fields[idx];
 }
 
 // Signing Links
@@ -162,4 +190,25 @@ export async function updateSigningLink(id: string, updates: Partial<SigningLink
   db.signing_links[idx] = { ...db.signing_links[idx], ...updates };
   await writeDb(db);
   return db.signing_links[idx];
+}
+
+// Audit Logs
+export async function getAuditLogs(documentId: string): Promise<AuditLog[]> {
+  const db = await readDb();
+  return db.audit_logs
+    .filter(l => l.document_id === documentId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+export async function createAuditLog(log: AuditLog): Promise<AuditLog> {
+  const db = await readDb();
+  db.audit_logs.push(log);
+  await writeDb(db);
+  return log;
+}
+
+export async function deleteAuditLogs(documentId: string): Promise<void> {
+  const db = await readDb();
+  db.audit_logs = db.audit_logs.filter(l => l.document_id !== documentId);
+  await writeDb(db);
 }

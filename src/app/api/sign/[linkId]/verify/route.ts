@@ -20,12 +20,10 @@ export async function POST(
         return NextResponse.json({ error: "Signing link not found" }, { status: 404 });
     }
 
-    if (link.status === "signed") {
-        return NextResponse.json({ error: "Document already signed by this signer" }, { status: 400 });
-    }
+    // Check expiry (but allow already-signed links to be re-verified for viewing)
+    const isExpired = link.expires_at ? new Date(link.expires_at) < new Date() : false;
 
-    // Check expiry
-    if (link.expires_at && new Date(link.expires_at) < new Date()) {
+    if (link.status !== "signed" && isExpired) {
         return NextResponse.json({ error: "Signing link has expired" }, { status: 400 });
     }
 
@@ -37,13 +35,17 @@ export async function POST(
     // Get document info
     const document = await getDocumentById(link.document_id);
 
-    // Get sign fields for this document (all signers)
-    const fields = await getSignFields(link.document_id);
+    // Get sign fields for this document, filtered to this signer's fields only
+    const allFields = await getSignFields(link.document_id);
+    const fields = allFields.filter((f: { signer_index: number }) => f.signer_index === link.signer_index);
 
     return NextResponse.json({
         verified: true,
-        document: document ? { id: document.id, title: document.title, status: document.status } : null,
-        signer_name: link.signer_name,
+        document: document ? { id: document.id, title: document.title, status: document.status, signed_pdf_path: document.signed_pdf_path } : null,
+        signatory_name: link.signatory_name,
+        signer_index: link.signer_index,
+        status: link.status,
+        signed_at: link.signed_at,
         fields,
     });
 }

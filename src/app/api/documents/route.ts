@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAllDocuments, createDocument, getSigningLinks } from "@/lib/db";
-import type { Document } from "@/lib/db";
+import { getAllDocuments, createDocument, getSigningLinks, createAuditLog, getSignFields } from "@/lib/db";
+import type { Document, AuditLog } from "@/lib/db";
 import { generateId } from "@/lib/utils";
 import { storeFile } from "@/lib/storage";
 
@@ -10,10 +10,12 @@ export async function GET() {
     const results = [];
     for (const d of documents) {
         const links = await getSigningLinks(d.id);
+        const fields = await getSignFields(d.id);
         results.push({
             ...d,
-            signer_count: links.length,
+            link_count: links.length,
             signed_count: links.filter(l => l.status === 'signed').length,
+            field_count: fields.length,
         });
     }
     return NextResponse.json(results);
@@ -46,10 +48,22 @@ export async function POST(request: NextRequest) {
         original_pdf_path: fileName,
         signed_pdf_path: null,
         status: "draft",
+        signatory_count: 0,
         created_at: now,
         updated_at: now,
     };
     await createDocument(doc);
+
+    // Audit log
+    const auditLog: AuditLog = {
+        id: generateId(),
+        document_id: id,
+        action: 'document_created',
+        details: `Document "${title}" created.`,
+        actor: 'admin',
+        created_at: now,
+    };
+    await createAuditLog(auditLog);
 
     return NextResponse.json(doc, { status: 201 });
 }

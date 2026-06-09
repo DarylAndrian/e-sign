@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSigningLinks, createSigningLink } from "@/lib/db";
-import type { SigningLink } from "@/lib/db";
+import { getDocumentById, getSigningLinks, createSigningLink, updateDocument, getSignFields, createAuditLog, updateSignField } from "@/lib/db";
+import type { SigningLink, AuditLog } from "@/lib/db";
 import { generateId, generatePassword } from "@/lib/utils";
 import bcrypt from "bcryptjs";
 
@@ -15,12 +15,14 @@ export async function GET(
     const links = allLinks.map(l => ({
         id: l.id,
         document_id: l.document_id,
-        signer_name: l.signer_name,
-        signer_email: l.signer_email,
+        signatory_name: l.signatory_name,
+        signatory_email: l.signatory_email,
+        signer_index: l.signer_index,
         status: l.status,
         signed_at: l.signed_at,
         created_at: l.created_at,
         expires_at: l.expires_at,
+        is_expired: l.expires_at ? new Date(l.expires_at) < new Date() : false,
     }));
 
     return NextResponse.json(links);
@@ -33,24 +35,31 @@ export async function POST(
 ) {
     const { id } = await params;
     const body = await request.json();
-    const { signer_name, signer_email } = body as { signer_name?: string; signer_email?: string };
+    const { signatory_name, signatory_email, signer_index, password: manualPassword } = body as {
+        signatory_name?: string;
+        signatory_email?: string;
+        signer_index?: number;
+        password?: string;
+    };
 
     const document = await getDocumentById(id);
     if (!document) {
         return NextResponse.json({ error: "Document not found" }, { status: 404 });
     }
 
-    const linkId = generateId();
-    const password = generatePassword();
+    // Use manual password or auto-generate
+    const password = manualPassword && manualPassword.trim().length > 0 ? manualPassword.trim() : generatePassword();
     const passwordHash = bcrypt.hashSync(password, 10);
 
+    const linkId = generateId();
     const now = new Date().toISOString();
     const link: SigningLink = {
         id: linkId,
         document_id: id,
         password_hash: passwordHash,
-        signer_name: signer_name || "Signer",
-        signer_email: signer_email || null,
+        signatory_name: signatory_name || "Signatory",
+        signatory_email: signatory_email || null,
+        signer_index: signer_index ?? 0,
         status: "pending",
         signature_image_path: null,
         signed_at: null,
@@ -59,11 +68,31 @@ export async function POST(
     };
     await createSigningLink(link);
 
+    // Lock fields for this signer_index
+    const fields = await getSignFields(id);
+    for (const field of fields) {
+        if (field.signer_index === (signer_index ?? 0) && !field.is_locked) {
+            await updateSignField(field.id, { is_locked: true });
+        }
+    }
+
+    // Audit log
+    const auditLog: AuditLog = {
+        id: generateId(),
+        document_id: id,
+        action: 'link_created',
+        details: `Signing link created for "${signatory_name || 'Signatory'}" (index ${signer_index ?? 0}).`,
+        actor: 'admin',
+        created_at: now,
+    };
+    await createAuditLog(auditLog);
+
     return NextResponse.json({
         id: link.id,
         document_id: link.document_id,
-        signer_name: link.signer_name,
-        signer_email: link.signer_email,
+        signatory_name: link.signatory_name,
+        signatory_email: link.signatory_email,
+        signer_index: link.signer_index,
         status: link.status,
         created_at: link.created_at,
         password,

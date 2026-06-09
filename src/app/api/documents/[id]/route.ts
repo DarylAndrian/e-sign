@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSignFields, getSigningLinks, deleteDocument, deleteSignFields } from "@/lib/db";
+import { getDocumentById, getSignFields, getSigningLinks, deleteDocument, deleteSignFields, deleteAuditLogs, createAuditLog, updateDocument } from "@/lib/db";
+import type { AuditLog, Document } from "@/lib/db";
+import { generateId } from "@/lib/utils";
 import { deleteFile } from "@/lib/storage";
 
 // GET /api/documents/:id - Get document details
@@ -15,9 +17,42 @@ export async function GET(
     }
 
     const fields = await getSignFields(id);
-    const links = await getSigningLinks(id);
+    const links = await getSigningLinks(id).then(ls => ls.map(l => ({
+        ...l,
+        is_expired: l.expires_at ? new Date(l.expires_at) < new Date() : false,
+    })));
 
     return NextResponse.json({ ...document, fields, links });
+}
+
+// PATCH /api/documents/:id - Update document (e.g., signatory_count)
+export async function PATCH(
+    request: NextRequest,
+    { params }: { params: Promise<{ id: string }> }
+) {
+    const { id } = await params;
+    const body = await request.json();
+    const { signatory_count } = body as { signatory_count?: number };
+
+    const document = await getDocumentById(id);
+    if (!document) {
+        return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    }
+
+    const updates: Partial<Document> = {};
+    if (signatory_count !== undefined) {
+        updates.signatory_count = signatory_count;
+    }
+
+    const updated = await updateDocument(id, updates);
+    if (!updated) {
+        return NextResponse.json({ error: "Failed to update document" }, { status: 500 });
+    }
+
+    const fields = await getSignFields(id);
+    const links = await getSigningLinks(id);
+
+    return NextResponse.json({ ...updated, fields, links });
 }
 
 // DELETE /api/documents/:id - Delete a document
@@ -47,6 +82,18 @@ export async function DELETE(
         }
     }
 
+    // Audit log before deletion
+    const auditLog: AuditLog = {
+        id: generateId(),
+        document_id: id,
+        action: 'document_deleted',
+        details: `Document "${document.title}" deleted.`,
+        actor: 'admin',
+        created_at: new Date().toISOString(),
+    };
+    await createAuditLog(auditLog);
+
+    await deleteAuditLogs(id);
     await deleteSignFields(id);
     await deleteDocument(id);
 
