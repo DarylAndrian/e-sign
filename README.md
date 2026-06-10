@@ -1,36 +1,113 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# E-Sign — Electronic Document Signing Platform
+
+A web application for uploading PDF documents, defining signature fields, and collecting legally-style electronic signatures from multiple signatories — all in the browser.
+
+## Features
+
+- **PDF Upload & Management** — Upload PDF documents, track their status (`draft` → `active` → `signed`)
+- **Visual Signature Field Placement** — Draw rectangular signature areas directly on the PDF preview and assign them to specific signatories
+- **Multi-Signatory Support** — Configure up to 20 signatories per document, each with their own signing link and assigned fields
+- **Password-Protected Signing Links** — Each signing link is secured with a password (auto-generated or manually set)
+- **Signature Drawing & Upload** — Signatories can draw their signature on a canvas or upload a PNG/JPG image
+- **Signed PDF Generation** — Once all parties have signed, the system merges all signatures onto the original PDF using `pdf-lib`
+- **Audit Trail** — All actions are logged with timestamps and actor details
+- **Netlify Blobs Storage** — Uses Netlify Blobs for persistent storage on Netlify; falls back to local filesystem for development
+
+## Tech Stack
+
+- **Framework:** [Next.js 15](https://nextjs.org/) (App Router)
+- **Styling:** [Tailwind CSS 4](https://tailwindcss.com/)
+- **PDF Handling:** [pdf-lib](https://pdf-lib.js.org/), [react-pdf](https://github.com/wojtekmaj/react-pdf)
+- **Signature Capture:** [signature_pad](https://github.com/szimek/signature_pad), [react-signature-canvas](https://github.com/agilgur5/react-signature-canvas)
+- **Storage:** Local filesystem (dev) / [Netlify Blobs](https://docs.netlify.com/platform/limitations-and-considerations/#blobs) (production)
+- **Deployment:** [Netlify](https://www.netlify.com/)
 
 ## Getting Started
 
-First, run the development server:
+### Prerequisites
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- Node.js 20+
+- npm
+
+### Local Development
+
+1. Clone the repository:
+
+   ```bash
+   git clone https://github.com/DarylAndrian/e-sign.git
+   cd e-sign
+   ```
+
+2. Install dependencies:
+
+   ```bash
+   npm install
+   ```
+
+3. Run the development server:
+
+   ```bash
+   npm run dev
+   ```
+
+4. Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+### Project Structure
+
+```
+src/
+├── app/
+│   ├── page.tsx                      # Landing page
+│   ├── admin/
+│   │   ├── page.tsx                  # Admin dashboard (document list)
+│   │   └── documents/[id]/page.tsx   # Document detail & field placement
+│   ├── sign/
+│   │   ├── [linkId]/page.tsx         # Signing page (password entry + signature)
+│   │   └── [linkId]/view/page.tsx    # View signed document
+│   └── api/
+│       ├── documents/                # CRUD for documents
+│       ├── documents/[id]/fields/    # CRUD for signature fields
+│       ├── documents/[id]/links/     # CRUD for signing links
+│       ├── documents/[id]/logs/      # Audit logs
+│       ├── sign/[linkId]/verify/     # Password verification
+│       ├── sign/[linkId]/submit/     # Signature submission
+│       └── uploads/[filename]/       # File serving
+├── components/                       # Shared React components
+└── lib/
+    ├── db.ts                         # Database layer (filesystem / Netlify Blobs)
+    └── storage.ts                    # File storage layer (filesystem / Netlify Blobs)
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Deployment
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+This project is configured for deployment on **Netlify**.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+### Deploy via Netlify UI
 
-## Learn More
+1. Push your code to GitHub.
+2. Go to [app.netlify.com](https://app.netlify.com/) and click **Add new site → Import an existing project**.
+3. Select your repository.
+4. Netlify will auto-detect the settings from `netlify.toml`:
+   - **Build command:** `npm run build`
+   - **Publish directory:** `.next`
+   - **Plugin:** `@netlify/next`
+5. Click **Deploy site**.
 
-To learn more about Next.js, take a look at the following resources:
+### Deploy via Netlify CLI
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```bash
+npm install -g netlify-cli
+netlify login
+netlify init
+netlify deploy --prod
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+### How It Works on Netlify
 
-## Deploy on Vercel
+- The `@netlify/next` plugin handles Next.js server-side rendering, API routes, and middleware as Netlify Functions.
+- Database and file storage automatically switch to **Netlify Blobs** when the `NETLIFY` environment variable is present (set automatically by Netlify).
+- Locally, the app uses the filesystem (`data/` and `uploads/` directories) for storage.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## License
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+This project is private.
