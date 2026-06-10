@@ -327,6 +327,7 @@ export default function SignViewPage() {
     }
 
     if (submitted) {
+        const allPartiesSigned = data?.document.status === "signed";
         return (
             <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
                 <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-8 max-w-sm text-center">
@@ -335,13 +336,19 @@ export default function SignViewPage() {
                     <p className="text-sm text-gray-500 dark:text-gray-400 mb-6">
                         Your signature has been successfully applied to the document.
                     </p>
-                    <a
-                        href={`/api/uploads/${data?.document.id}-signed.pdf`}
-                        target="_blank"
-                        className="inline-block px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
-                    >
-                        Download Signed PDF
-                    </a>
+                    {allPartiesSigned ? (
+                        <a
+                            href={`/api/uploads/${data?.document.signed_pdf_path || `${data?.document.id}-signed.pdf`}`}
+                            target="_blank"
+                            className="inline-block px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition-colors"
+                        >
+                            Download Signed PDF
+                        </a>
+                    ) : (
+                        <p className="text-sm text-amber-600 dark:text-amber-400">
+                            Your document will be available once all parties have signed the document.
+                        </p>
+                    )}
                 </div>
             </div>
         );

@@ -18,6 +18,48 @@
   --font-mono: var(--font-geist-mono);
 }
 
+/* Action dropdown hover styles */
+.action-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  width: 100%;
+  text-align: left;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  color: var(--foreground);
+  border-left: 2px solid transparent;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.action-dropdown-item:hover {
+  border-left-color: #6366f1;
+  padding-left: 1rem;
+}
+
+.action-dropdown-item.edit-log:hover {
+  background-color: #eef2ff;
+  color: #4338ca;
+}
+
+.action-dropdown-item.delete-item:hover {
+  background-color: #fef2f2;
+  color: #dc2626;
+  border-left-color: #ef4444;
+}
+
+.dark .action-dropdown-item.edit-log:hover {
+  background-color: rgba(49, 46, 129, 0.3);
+  color: #a5b4fc;
+}
+
+.dark .action-dropdown-item.delete-item:hover {
+  background-color: rgba(127, 29, 29, 0.3);
+  color: #fca5a5;
+  border-left-color: #ef4444;
+}
+
 @keyframes pulse {
 
   0%,
