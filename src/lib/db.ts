@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-const isNetlify = !!process.env.NETLIFY;
+const isNetlify = !!process.env.NETLIFY || !!process.env.SITE_ID || !!process.env.URL;
 const DATA_DIR = path.join(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const DB_KEY = 'database/db.json';

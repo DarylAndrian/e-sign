@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-const isNetlify = !!process.env.NETLIFY;
+const isNetlify = !!process.env.NETLIFY || !!process.env.SITE_ID || !!process.env.URL;
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 
 /**
