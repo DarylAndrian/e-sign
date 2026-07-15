@@ -420,11 +420,14 @@ export default function DocumentDetail() {
     if (!doc) {
         return (
             <div className="w-full px-6 py-8">
-                <div className="flex flex-col items-center justify-center py-16 gap-3">
-                    <svg className="h-12 w-12 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <div className="flex flex-col items-center justify-center py-16 gap-4">
+                    <svg className="h-16 w-16 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
                     </svg>
-                    <span className="text-gray-500 dark:text-gray-400">Document not found</span>
+                    <span className="text-gray-500 dark:text-gray-400 text-lg font-medium">Document not found</span>
+                    <Link href="/" className="px-6 py-2 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 transition-colors">
+                        ← Home
+                    </Link>
                 </div>
             </div>
         );
