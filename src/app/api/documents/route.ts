@@ -52,7 +52,9 @@ export async function POST(request: NextRequest) {
         created_at: now,
         updated_at: now,
     };
-    await createDocument(doc);
+    console.log("Creating document:",doc);
+    const createdDoc = await createDocument(doc);
+    console.log("Document created:",createdDoc);
 
     // Audit log
     const auditLog: AuditLog = {
