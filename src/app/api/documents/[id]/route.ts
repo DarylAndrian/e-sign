@@ -41,6 +41,12 @@ export async function PATCH(
 
     const updates: Partial<Document> = {};
     if (signatory_count !== undefined) {
+        if (signatory_count < 1) {
+            return NextResponse.json({ error: "Number of signatories must be at least 1" }, { status: 400 });
+        }
+        if (signatory_count > 20) {
+            return NextResponse.json({ error: "Number of signatories cannot exceed 20" }, { status: 400 });
+        }
         updates.signatory_count = signatory_count;
     }
 

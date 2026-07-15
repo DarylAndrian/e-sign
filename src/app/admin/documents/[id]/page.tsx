@@ -58,7 +58,7 @@ export default function DocumentDetail() {
     const [signerIndex, setSignerIndex] = useState(1);
     const [hasAutoSelectedSigner, setHasAutoSelectedSigner] = useState(false);
     const [signatoryName, setSignatoryName] = useState("");
-    const [signatoryCount, setSignatoryCount] = useState(0);
+    const [signatoryCount, setSignatoryCount] = useState(1);
     const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const fieldSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [fieldsSaving, setFieldsSaving] = useState(false);
@@ -77,7 +77,7 @@ export default function DocumentDetail() {
         if (res.ok) {
             const data = await res.json();
             setDoc(data);
-            setSignatoryCount(data.signatory_count || 0);
+            setSignatoryCount(Math.max(data.signatory_count || 1, 1));
         }
         setLoading(false);
     }, [docId]);
@@ -585,7 +585,16 @@ export default function DocumentDetail() {
                                 min={1}
                                 max={20}
                                 value={signatoryCount}
-                                onChange={(e) => setSignatoryCount(parseInt(e.target.value) || 0)}
+                                onChange={(e) => {
+                                    const val = parseInt(e.target.value);
+                                    if (isNaN(val) || val < 1) {
+                                        setSignatoryCount(1);
+                                    } else if (val > 20) {
+                                        setSignatoryCount(20);
+                                    } else {
+                                        setSignatoryCount(val);
+                                    }
+                                }}
                                 className="w-20 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
                             />
                         </div>
