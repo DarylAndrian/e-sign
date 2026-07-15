@@ -1,0 +1,20 @@
+{
+  "kind": "webpage_snapshot",
+  "url": "https://esign.velagroup.my.id/api/documents/286209dd-dca0-47b5-8e88-7aef642cfab3/links",
+  "final_url": "https://esign.velagroup.my.id/api/documents/286209dd-dca0-47b5-8e88-7aef642cfab3/links",
+  "status": 200,
+  "read_status": "non_html",
+  "content_type": "application/json",
+  "fetched_at": "2026-07-15T11:10:40.864612900+00:00",
+  "title": "Untitled webpage",
+  "description": "",
+  "site_name": null,
+  "published_at": null,
+  "source_type": "unknown",
+  "text": "",
+  "quote_candidates": [],
+  "word_count": 0,
+  "truncated": false,
+  "blocked": false,
+  "source": "direct_http"
+}

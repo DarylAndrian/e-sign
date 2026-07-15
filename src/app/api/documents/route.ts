@@ -65,5 +65,5 @@ export async function POST(request: NextRequest) {
     };
     await createAuditLog(auditLog);
 
-    return NextResponse.json(doc, { status: 201 });
+    console.log("Document created:",doc); return NextResponse.json(doc, { status: 201 });
 }
