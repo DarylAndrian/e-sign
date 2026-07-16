@@ -7,45 +7,24 @@ export async function POST(
     request: NextRequest,
     { params }: { params: Promise<{ linkId: string }> }
 ) {
-    const { linkId } = await params;
-    const body = await request.json();
-    const { password } = body as { password: string };
+    try {
+        const { linkId } = await params;
+        const body = await request.json().catch(() => null) as { password?: unknown } | null;
+        const password = typeof body?.password === "string" ? body.password : "";
+        if (!password) return NextResponse.json({ error: "Password is required." }, { status: 400 });
 
-    if (!password) {
-        return NextResponse.json({ error: "Password is required" }, { status: 400 });
+        const link = await getSigningLinkById(linkId);
+        if (!link) return NextResponse.json({ error: "Signing link not found." }, { status: 404 });
+        const isExpired = link.expires_at ? new Date(link.expires_at) < new Date() : false;
+        if (link.status !== "signed" && isExpired) return NextResponse.json({ error: "This signing link has expired." }, { status: 400 });
+        if (!bcrypt.compareSync(password, link.password_hash)) return NextResponse.json({ error: "The password is incorrect." }, { status: 401 });
+
+        const document = await getDocumentById(link.document_id);
+        if (!document) return NextResponse.json({ error: "The document for this signing link is no longer available." }, { status: 404 });
+        const fields = (await getSignFields(link.document_id)).filter((field) => field.signer_index === link.signer_index);
+        return NextResponse.json({ verified: true, document: { id: document.id, title: document.title, status: document.status, signed_pdf_path: document.signed_pdf_path }, signatory_name: link.signatory_name, signer_index: link.signer_index, status: link.status, signed_at: link.signed_at, fields });
+    } catch (error) {
+        console.error("Unable to verify signing link", error);
+        return NextResponse.json({ error: "We couldn't verify access right now. Please try again." }, { status: 500 });
     }
-
-    const link = await getSigningLinkById(linkId);
-    if (!link) {
-        return NextResponse.json({ error: "Signing link not found" }, { status: 404 });
-    }
-
-    // Check expiry (but allow already-signed links to be re-verified for viewing)
-    const isExpired = link.expires_at ? new Date(link.expires_at) < new Date() : false;
-
-    if (link.status !== "signed" && isExpired) {
-        return NextResponse.json({ error: "Signing link has expired" }, { status: 400 });
-    }
-
-    const isValid = bcrypt.compareSync(password, link.password_hash);
-    if (!isValid) {
-        return NextResponse.json({ error: "Invalid password" }, { status: 401 });
-    }
-
-    // Get document info
-    const document = await getDocumentById(link.document_id);
-
-    // Get sign fields for this document, filtered to this signer's fields only
-    const allFields = await getSignFields(link.document_id);
-    const fields = allFields.filter((f: { signer_index: number }) => f.signer_index === link.signer_index);
-
-    return NextResponse.json({
-        verified: true,
-        document: document ? { id: document.id, title: document.title, status: document.status, signed_pdf_path: document.signed_pdf_path } : null,
-        signatory_name: link.signatory_name,
-        signer_index: link.signer_index,
-        status: link.status,
-        signed_at: link.signed_at,
-        fields,
-    });
 }

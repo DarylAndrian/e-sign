@@ -19,9 +19,8 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
 ) {
     const { id } = await params;
-    const body = await request.json();
-    const { fields } = body as {
-        fields: {
+    const body = await request.json().catch(() => null) as {
+        fields?: {
             page_number: number;
             x: number;
             y: number;
@@ -29,10 +28,15 @@ export async function POST(
             height: number;
             signer_index: number;
         }[];
-    };
+    } | null;
+    const fields = body?.fields;
 
     if (!fields || !Array.isArray(fields)) {
         return NextResponse.json({ error: "fields array is required" }, { status: 400 });
+    }
+
+    if (fields.some((field) => !Number.isInteger(field.page_number) || field.page_number < 1 || !Number.isInteger(field.signer_index) || field.signer_index < 1 || ![field.x, field.y, field.width, field.height].every(Number.isFinite) || field.x < 0 || field.y < 0 || field.width <= 0 || field.height <= 0 || field.x + field.width > 100 || field.y + field.height > 100)) {
+        return NextResponse.json({ error: "One or more signature fields are invalid." }, { status: 400 });
     }
 
     const document = await getDocumentById(id);

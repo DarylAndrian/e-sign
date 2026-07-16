@@ -6,7 +6,7 @@ export async function DELETE(
     _request: NextRequest,
     { params }: { params: Promise<{ id: string; fieldId: string }> }
 ) {
-    const { id, fieldId } = await params;
+    const { fieldId } = await params;
     await deleteSignField(fieldId);
     return NextResponse.json({ success: true });
 }

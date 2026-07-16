@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Logo } from "@/components/Logo";
+import { InlineAlert, Spinner } from "@/components/Feedback";
+import { friendlyError, requestJson } from "@/lib/client";
 
 export default function SignPasswordPage() {
     const params = useParams();
@@ -19,19 +21,18 @@ export default function SignPasswordPage() {
         setError("");
         setLoading(true);
 
-        const res = await fetch(`/api/sign/${linkId}/verify`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ password }),
-        });
-
-        if (res.ok) {
+        try {
+            await requestJson(`/api/sign/${linkId}/verify`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ password }),
+            });
             // Store verification in sessionStorage for the view page
             sessionStorage.setItem(`sign_verified_${linkId}`, password);
             router.push(`/sign/${linkId}/view`);
-        } else {
-            const data = await res.json();
-            setError(data.error || "Verification failed");
+        } catch (error) {
+            setError(friendlyError(error, "We couldn't verify that password."));
+        } finally {
             setLoading(false);
         }
     };
@@ -67,6 +68,7 @@ export default function SignPasswordPage() {
                                     placeholder="Enter signing password"
                                     required
                                     autoFocus
+                                    disabled={loading}
                                 />
                                 <button
                                     type="button"
@@ -87,18 +89,15 @@ export default function SignPasswordPage() {
                             </div>
                         </div>
 
-                        {error && (
-                            <div className="mb-4 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md text-sm text-red-600 dark:text-red-400">
-                                {error}
-                            </div>
-                        )}
+                        {error && <InlineAlert message={error} className="mb-4" />}
 
                         <button
                             type="submit"
                             disabled={loading}
                             className="w-full px-4 py-2.5 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white font-semibold rounded-lg shadow-md hover:shadow-lg disabled:opacity-50 transition-all duration-200 cursor-pointer"
                         >
-                            {loading ? "Verifying Access..." : "Verify & Access Document"}
+                            {loading && <Spinner className="mr-2 inline h-4 w-4 align-[-2px]" />}
+                            {loading ? "Verifying access…" : "Verify & Access Document"}
                         </button>
                     </form>
                 </div>

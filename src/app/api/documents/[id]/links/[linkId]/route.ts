@@ -14,6 +14,9 @@ export async function PATCH(
     if (!link || link.document_id !== id) {
         return NextResponse.json({ error: "Link not found" }, { status: 404 });
     }
+    if (link.status === "signed" || (link.expires_at && new Date(link.expires_at) < new Date())) {
+        return NextResponse.json({ error: "This signing link can no longer be cancelled." }, { status: 400 });
+    }
 
     const now = new Date().toISOString();
 

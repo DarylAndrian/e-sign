@@ -31,8 +31,9 @@ export async function PATCH(
     { params }: { params: Promise<{ id: string }> }
 ) {
     const { id } = await params;
-    const body = await request.json();
-    const { signatory_count } = body as { signatory_count?: number };
+    const body = await request.json().catch(() => null) as { signatory_count?: unknown } | null;
+    if (!body) return NextResponse.json({ error: "Invalid request data." }, { status: 400 });
+    const signatory_count = body.signatory_count;
 
     const document = await getDocumentById(id);
     if (!document) {
@@ -41,6 +42,9 @@ export async function PATCH(
 
     const updates: Partial<Document> = {};
     if (signatory_count !== undefined) {
+        if (typeof signatory_count !== "number" || !Number.isInteger(signatory_count)) {
+            return NextResponse.json({ error: "Number of signatories must be a whole number." }, { status: 400 });
+        }
         if (signatory_count < 1) {
             return NextResponse.json({ error: "Number of signatories must be at least 1" }, { status: 400 });
         }

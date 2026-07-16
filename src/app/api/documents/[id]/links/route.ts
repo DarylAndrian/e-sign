@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSigningLinks, createSigningLink, updateDocument, getSignFields, createAuditLog, updateSignField } from "@/lib/db";
+import { getDocumentById, getSigningLinks, createSigningLink, getSignFields, createAuditLog, updateSignField } from "@/lib/db";
 import type { SigningLink, AuditLog } from "@/lib/db";
 import { generateId, generatePassword } from "@/lib/utils";
 import bcrypt from "bcryptjs";
@@ -34,17 +34,25 @@ export async function POST(
     { params }: { params: Promise<{ id: string }> }
 ) {
     const { id } = await params;
-    const body = await request.json();
-    const { signatory_name, signatory_email, signer_index, password: manualPassword } = body as {
+    const body = await request.json().catch(() => null) as {
         signatory_name?: string;
         signatory_email?: string;
         signer_index?: number;
         password?: string;
-    };
+    } | null;
+    if (!body) return NextResponse.json({ error: "Invalid request data." }, { status: 400 });
+    const { signatory_name, signatory_email, signer_index, password: manualPassword } = body;
 
     const document = await getDocumentById(id);
     if (!document) {
         return NextResponse.json({ error: "Document not found" }, { status: 404 });
+    }
+
+    if (typeof signatory_name !== "string" || !signatory_name.trim()) {
+        return NextResponse.json({ error: "A signatory name is required." }, { status: 400 });
+    }
+    if (!Number.isInteger(signer_index) || !signer_index || signer_index < 1 || signer_index > Math.max(document.signatory_count, 1)) {
+        return NextResponse.json({ error: "Choose a valid signatory." }, { status: 400 });
     }
 
     // Use manual password or auto-generate
@@ -57,9 +65,9 @@ export async function POST(
         id: linkId,
         document_id: id,
         password_hash: passwordHash,
-        signatory_name: signatory_name || "Signatory",
+        signatory_name: signatory_name.trim(),
         signatory_email: signatory_email || null,
-        signer_index: signer_index ?? 0,
+        signer_index,
         status: "pending",
         signature_image_path: null,
         signed_at: null,
@@ -71,7 +79,7 @@ export async function POST(
     // Lock fields for this signer_index
     const fields = await getSignFields(id);
     for (const field of fields) {
-        if (field.signer_index === (signer_index ?? 0) && !field.is_locked) {
+        if (field.signer_index === signer_index && !field.is_locked) {
             await updateSignField(field.id, { is_locked: true });
         }
     }
@@ -81,7 +89,7 @@ export async function POST(
         id: generateId(),
         document_id: id,
         action: 'link_created',
-        details: `Signing link created for "${signatory_name || 'Signatory'}" (index ${signer_index ?? 0}).`,
+        details: `Signing link created for "${signatory_name.trim()}" (index ${signer_index}).`,
         actor: 'admin',
         created_at: now,
     };

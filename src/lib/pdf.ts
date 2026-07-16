@@ -9,7 +9,7 @@ export interface SignFieldData {
 }
 
 /**
- * Overlay a signature PNG image onto a PDF at the specified field locations.
+ * Overlay a PNG or JPG signature image onto a PDF at the specified field locations.
  * Returns the modified PDF as a Uint8Array.
  */
 export async function overlaySignatureOnPdf(
@@ -18,7 +18,11 @@ export async function overlaySignatureOnPdf(
     fields: SignFieldData[]
 ): Promise<Uint8Array<ArrayBuffer>> {
     const pdfDoc = await PDFDocument.load(originalPdfBytes);
-    const signatureImage = await pdfDoc.embedPng(signaturePngBytes);
+    const signatureBytes = new Uint8Array(signaturePngBytes);
+    const isPng = signatureBytes.length >= 8 && signatureBytes.slice(0, 8).every((value, index) => value === [137, 80, 78, 71, 13, 10, 26, 10][index]);
+    const signatureImage = isPng
+        ? await pdfDoc.embedPng(signaturePngBytes)
+        : await pdfDoc.embedJpg(signaturePngBytes);
 
     for (const field of fields) {
         const page = pdfDoc.getPage(field.page_number - 1);

@@ -4,6 +4,8 @@ import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Logo } from "@/components/Logo";
+import { InlineAlert, PageError, PageLoading, Spinner } from "@/components/Feedback";
+import { friendlyError, requestJson } from "@/lib/client";
 
 interface SignField {
     id: string;
@@ -32,6 +34,11 @@ interface VerifyData {
     fields: SignField[];
 }
 
+interface CancellableRenderTask {
+    cancel: () => void;
+    promise: Promise<void>;
+}
+
 export default function SignViewPage() {
     const params = useParams();
     const router = useRouter();
@@ -40,11 +47,14 @@ export default function SignViewPage() {
     const [data, setData] = useState<VerifyData | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [retryKey, setRetryKey] = useState(0);
     const [showSignatureModal, setShowSignatureModal] = useState(false);
     const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
     const [activeTab, setActiveTab] = useState<"draw" | "upload">("draw");
     const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
+    const [allSigned, setAllSigned] = useState(false);
+    const [submissionError, setSubmissionError] = useState("");
 
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const isDrawingRef = useRef(false);
@@ -53,7 +63,9 @@ export default function SignViewPage() {
     const pdfContainerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const [pdfPages, setPdfPages] = useState<{ pageNumber: number; width: number; height: number }[]>([]);
     const [pdfReady, setPdfReady] = useState(false);
-    const renderTaskRef = useRef<any[]>([]);
+    const [pdfError, setPdfError] = useState("");
+    const [pdfRetryKey, setPdfRetryKey] = useState(0);
+    const renderTaskRef = useRef<CancellableRenderTask[]>([]);
 
     // Verify and load document
     useEffect(() => {
@@ -64,24 +76,24 @@ export default function SignViewPage() {
         }
 
         const verify = async () => {
-            const res = await fetch(`/api/sign/${linkId}/verify`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ password }),
-            });
-
-            if (res.ok) {
-                const result = await res.json();
+            setError("");
+            setLoading(true);
+            try {
+                const result = await requestJson<VerifyData>(`/api/sign/${linkId}/verify`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ password }),
+                });
                 setData(result);
-            } else {
-                const err = await res.json();
-                setError(err.error || "Verification failed");
+            } catch (error) {
+                setError(friendlyError(error, "We couldn't verify access to this document."));
+            } finally {
+                setLoading(false);
             }
-            setLoading(false);
         };
 
         verify();
-    }, [linkId, router]);
+    }, [linkId, router, retryKey]);
 
     // Load PDF and get page dimensions
     useEffect(() => {
@@ -89,33 +101,28 @@ export default function SignViewPage() {
         let cancelled = false;
 
         const loadPdf = async () => {
-            const pdfjsLib = await import("pdfjs-dist");
-            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-
-            // Fetch the full document to get the original_pdf_path
-            const docRes = await fetch(`/api/documents/${data.document.id}`);
-            if (!docRes.ok) return;
-            const docData = await docRes.json();
-
-            // Use signed PDF if all parties signed, otherwise use original
-            const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path
-                ? `/api/uploads/${docData.signed_pdf_path}`
-                : `/api/uploads/${docData.original_pdf_path}`;
-
-            const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
-
-            const pages: { pageNumber: number; width: number; height: number }[] = [];
-            for (let i = 1; i <= pdf.numPages; i++) {
-                const page = await pdf.getPage(i);
-                const viewport = page.getViewport({ scale: 1 });
-                pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
-            }
-
-            if (!cancelled) {
-                setPdfPages(pages);
-                // Wait for React to render the canvas elements
-                await new Promise((resolve) => setTimeout(resolve, 100));
-                setPdfReady(true);
+            setPdfError("");
+            setPdfReady(false);
+            setPdfPages([]);
+            try {
+                const pdfjsLib = await import("pdfjs-dist");
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+                const docData = await requestJson<{ original_pdf_path: string; signed_pdf_path: string | null }>(`/api/documents/${data.document.id}`);
+                const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path ? `/api/uploads/${docData.signed_pdf_path}` : `/api/uploads/${docData.original_pdf_path}`;
+                const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
+                const pages: { pageNumber: number; width: number; height: number }[] = [];
+                for (let i = 1; i <= pdf.numPages; i++) {
+                    const page = await pdf.getPage(i);
+                    const viewport = page.getViewport({ scale: 1 });
+                    pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
+                }
+                if (!cancelled) {
+                    setPdfPages(pages);
+                    await new Promise((resolve) => setTimeout(resolve, 100));
+                    setPdfReady(true);
+                }
+            } catch {
+                if (!cancelled) setPdfError("We couldn't load this PDF. Please try again.");
             }
         };
 
@@ -124,7 +131,7 @@ export default function SignViewPage() {
         return () => {
             cancelled = true;
         };
-    }, [data]);
+    }, [data, pdfRetryKey]);
 
     // Render PDF pages once canvases are ready
     useEffect(() => {
@@ -132,50 +139,45 @@ export default function SignViewPage() {
         let cancelled = false;
 
         const renderPages = async () => {
-            const pdfjsLib = await import("pdfjs-dist");
-            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+            try {
+                const pdfjsLib = await import("pdfjs-dist");
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+                const docData = await requestJson<{ original_pdf_path: string; signed_pdf_path: string | null }>(`/api/documents/${data.document.id}`);
+                const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path ? `/api/uploads/${docData.signed_pdf_path}` : `/api/uploads/${docData.original_pdf_path}`;
+                const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
 
-            // Re-fetch document for the actual PDF path
-            const docRes = await fetch(`/api/documents/${data.document.id}`);
-            if (!docRes.ok) return;
-            const docData = await docRes.json();
-
-            const actualPdfPath = data.document.status === "signed" && docData.signed_pdf_path
-                ? `/api/uploads/${docData.signed_pdf_path}`
-                : `/api/uploads/${docData.original_pdf_path}`;
-
-            const pdf = await pdfjsLib.getDocument({ url: actualPdfPath }).promise;
-
-            // Cancel any previous renders
-            for (const task of renderTaskRef.current) {
-                try { task.cancel(); } catch { /* ignore */ }
-            }
-            renderTaskRef.current = [];
-
-            for (const pageInfo of pdfPages) {
-                if (cancelled) break;
-
-                const canvas = pdfCanvasRefs.current.get(pageInfo.pageNumber);
-                if (!canvas) {
-                    console.warn(`Canvas not found for page ${pageInfo.pageNumber}`);
-                    continue;
+                for (const task of renderTaskRef.current) {
+                    try { task.cancel(); } catch { /* ignore */ }
                 }
+                renderTaskRef.current = [];
 
-                const page = await pdf.getPage(pageInfo.pageNumber);
-                const container = pdfContainerRefs.current.get(pageInfo.pageNumber);
-                const containerWidth = container?.clientWidth || 800;
-                const scale = containerWidth / pageInfo.width;
-                const viewport = page.getViewport({ scale });
+                for (const pageInfo of pdfPages) {
+                    if (cancelled) break;
 
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
+                    const canvas = pdfCanvasRefs.current.get(pageInfo.pageNumber);
+                    if (!canvas) {
+                    console.warn(`Canvas not found for page ${pageInfo.pageNumber}`);
+                        continue;
+                    }
 
-                const ctx = canvas.getContext("2d")!;
-                if (!ctx) continue;
+                    const page = await pdf.getPage(pageInfo.pageNumber);
+                    const container = pdfContainerRefs.current.get(pageInfo.pageNumber);
+                    const containerWidth = container?.clientWidth || 800;
+                    const scale = containerWidth / pageInfo.width;
+                    const viewport = page.getViewport({ scale });
 
-                const renderTask = page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]);
-                renderTaskRef.current.push(renderTask);
-                await renderTask.promise;
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) continue;
+
+                    const renderTask = page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]) as CancellableRenderTask;
+                    renderTaskRef.current.push(renderTask);
+                    await renderTask.promise;
+                }
+            } catch {
+                if (!cancelled) setPdfError("We couldn't display this PDF. Please try again.");
             }
         };
 
@@ -261,6 +263,10 @@ export default function SignViewPage() {
     const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         if (!file) return;
+        if (!["image/png", "image/jpeg"].includes(file.type)) {
+            setSubmissionError("Choose a PNG or JPG image for your signature.");
+            return;
+        }
         const reader = new FileReader();
         reader.onload = () => {
             const sigData = reader.result as string;
@@ -273,61 +279,35 @@ export default function SignViewPage() {
     const handleSubmit = async () => {
         if (!signatureDataUrl) return;
         setSubmitting(true);
+        setSubmissionError("");
 
-        // Convert data URL to blob
-        const res = await fetch(signatureDataUrl);
-        const blob = await res.blob();
-        const file = new File([blob], "signature.png", { type: "image/png" });
-
-        const formData = new FormData();
-        formData.append("signature", file);
-
-        const submitRes = await fetch(`/api/sign/${linkId}/submit`, {
-            method: "POST",
-            body: formData,
-        });
-
-        if (submitRes.ok) {
+        try {
+            const res = await fetch(signatureDataUrl);
+            if (!res.ok) throw new Error("We couldn't prepare your signature image.");
+            const blob = await res.blob();
+            const file = new File([blob], "signature.png", { type: "image/png" });
+            const formData = new FormData();
+            formData.append("signature", file);
+            const result = await requestJson<{ success: true; allSigned: boolean }>(`/api/sign/${linkId}/submit`, { method: "POST", body: formData });
+            setAllSigned(result.allSigned);
             setSubmitted(true);
-        } else {
-            const err = await submitRes.json();
-            alert(err.error || "Submission failed");
+        } catch (error) {
+            setSubmissionError(friendlyError(error, "We couldn't submit your signature."));
+        } finally {
+            setSubmitting(false);
         }
-        setSubmitting(false);
     };
 
     if (loading) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-                <div className="flex flex-col items-center gap-3">
-                    <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading document...</span>
-                </div>
-            </div>
-        );
+        return <div className="min-h-screen bg-gray-50 dark:bg-gray-900"><PageLoading label="Loading document…" /></div>;
     }
 
     if (error) {
-        return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-                <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-8 max-w-sm text-center">
-                    <div className="text-red-500 dark:text-red-400 mb-4">{error}</div>
-                    <button
-                        onClick={() => router.push(`/sign/${linkId}`)}
-                        className="px-4 py-2 bg-blue-600 text-white rounded-md"
-                    >
-                        Try Again
-                    </button>
-                </div>
-            </div>
-        );
+        return <div className="min-h-screen bg-gray-50 dark:bg-gray-900"><PageError title="We couldn't open this document" message={error} onRetry={() => setRetryKey((key) => key + 1)} action={<button type="button" onClick={() => router.push(`/sign/${linkId}`)} className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">Enter password</button>} /></div>;
     }
 
     if (submitted) {
-        const allPartiesSigned = data?.document.status === "signed";
+        const allPartiesSigned = allSigned || data?.document.status === "signed";
         return (
             <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
                 <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md p-8 max-w-sm text-center">
@@ -391,6 +371,7 @@ export default function SignViewPage() {
                     <div className="flex items-center gap-3">
                         {!alreadySigned && signatureDataUrl && (
                             <div className="flex items-center gap-2">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img
                                     src={signatureDataUrl}
                                     alt="Signature"
@@ -403,6 +384,7 @@ export default function SignViewPage() {
                             <>
                                 <button
                                     onClick={() => setShowSignatureModal(true)}
+                                    disabled={submitting}
                                     className="px-4 py-2 bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 text-white rounded-lg text-sm font-medium shadow-sm hover:shadow transition-all duration-200 cursor-pointer"
                                 >
                                     {signatureDataUrl ? "Redo Signature" : "Add Signature"}
@@ -413,7 +395,8 @@ export default function SignViewPage() {
                                         disabled={submitting}
                                         className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg text-sm font-semibold shadow-sm hover:shadow-md disabled:opacity-50 transition-all duration-200 cursor-pointer"
                                     >
-                                        {submitting ? "Submitting..." : "Submit Signature"}
+                                        {submitting && <Spinner className="mr-2 inline h-4 w-4 align-[-2px]" />}
+                                        {submitting ? "Submitting…" : "Submit Signature"}
                                     </button>
                                 )}
                             </>
@@ -424,6 +407,7 @@ export default function SignViewPage() {
             </header>
 
             <main className="max-w-4xl mx-auto px-4 py-6">
+                {submissionError && <InlineAlert message={submissionError} onRetry={signatureDataUrl ? handleSubmit : undefined} className="mb-4" />}
                 {alreadySigned && (
                     <div className="mb-4 p-4 bg-green-50 dark:bg-green-900/30 border border-green-200 dark:border-green-800 rounded-lg">
                         <div className="flex items-center gap-2">
@@ -449,15 +433,9 @@ export default function SignViewPage() {
                             : "Review the document below. Your signature will be placed in the highlighted areas."}
                     </p>
 
-                    {pdfPages.length === 0 && (
-                        <div className="flex flex-col items-center justify-center py-12 gap-3">
-                            <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
-                                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                            </svg>
-                            <span className="text-sm text-gray-400 dark:text-gray-500">Loading PDF...</span>
-                        </div>
-                    )}
+                    {pdfError ? (
+                        <InlineAlert message={pdfError} onRetry={() => setPdfRetryKey((key) => key + 1)} className="mb-4" />
+                    ) : pdfPages.length === 0 ? <PageLoading label="Loading PDF…" /> : null}
 
                     <div className="space-y-6">
                         {pdfPages.map((page) => (
@@ -508,11 +486,14 @@ export default function SignViewPage() {
                                                 }}
                                             >
                                                 {signatureDataUrl && !alreadySigned ? (
-                                                    <img
-                                                        src={signatureDataUrl}
-                                                        alt="Preview"
-                                                        className="max-w-full max-h-full object-contain p-1"
-                                                    />
+                                                    <>
+                                                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                        <img
+                                                            src={signatureDataUrl}
+                                                            alt="Preview"
+                                                            className="max-w-full max-h-full object-contain p-1"
+                                                        />
+                                                    </>
                                                 ) : alreadySigned ? (
                                                     <span className="text-xs text-gray-500 dark:text-gray-400 font-semibold bg-gray-50/80 dark:bg-gray-700/60 px-2 py-1 rounded select-none pointer-events-none">
                                                         ✍ Signatory #{field.signer_index}

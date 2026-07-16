@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useEffect, useState, useRef, useCallback } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { InlineAlert, PageError, PageLoading, Spinner } from "@/components/Feedback";
+import { friendlyError, requestJson } from "@/lib/client";
 
 interface SignField {
     id?: string;
@@ -51,7 +53,9 @@ export default function DocumentDetail() {
     const docId = params.id as string;
     const [doc, setDoc] = useState<DocData | null>(null);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
     const [pdfPages, setPdfPages] = useState<PdfPage[]>([]);
+    const [pdfError, setPdfError] = useState("");
     const [drawingField, setDrawingField] = useState<SignField | null>(null);
     const [isDrawing, setIsDrawing] = useState(false);
     const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
@@ -63,23 +67,33 @@ export default function DocumentDetail() {
     const fieldSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [fieldsSaving, setFieldsSaving] = useState(false);
     const [fieldsSaved, setFieldsSaved] = useState(false);
+    const [fieldsError, setFieldsError] = useState("");
+    const [signatorySaving, setSignatorySaving] = useState(false);
+    const [signatoryError, setSignatoryError] = useState("");
     const [createdLink, setCreatedLink] = useState<SigningLink & { password: string } | null>(null);
     const [showLinkModal, setShowLinkModal] = useState(false);
     const [copiedField, setCopiedField] = useState<string | null>(null);
     const [password, setPassword] = useState("");
     const [showPassword, setShowPassword] = useState(false);
+    const [linkCreating, setLinkCreating] = useState(false);
+    const [expiringLinkId, setExpiringLinkId] = useState<string | null>(null);
+    const [linkError, setLinkError] = useState("");
+    const [copyError, setCopyError] = useState("");
     const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
     const containerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
     const fieldsModifiedByUserRef = useRef(false);
 
     const fetchDoc = useCallback(async () => {
-        const res = await fetch(`/api/documents/${docId}`);
-        if (res.ok) {
-            const data = await res.json();
+        setLoadError("");
+        try {
+            const data = await requestJson<DocData>(`/api/documents/${docId}`);
             setDoc(data);
             setSignatoryCount(Math.max(data.signatory_count || 1, 1));
+        } catch (error) {
+            setLoadError(friendlyError(error, "We couldn't load this document."));
+        } finally {
+            setLoading(false);
         }
-        setLoading(false);
     }, [docId]);
 
     useEffect(() => {
@@ -108,52 +122,59 @@ export default function DocumentDetail() {
         setHasAutoSelectedSigner(true);
     }, [doc, signerIndex, signatoryCount, hasAutoSelectedSigner]);
 
+    const originalPdfPath = doc?.original_pdf_path;
+
     // Load PDF and get page dimensions
     useEffect(() => {
-        if (!doc) return;
+        if (!originalPdfPath) return;
 
         const loadPdf = async () => {
-            const pdfjsLib = await import("pdfjs-dist");
-            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-
-            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${doc.original_pdf_path}` }).promise;
-            const pages: PdfPage[] = [];
-            for (let i = 1; i <= pdf.numPages; i++) {
-                const page = await pdf.getPage(i);
-                const viewport = page.getViewport({ scale: 1 });
-                pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
+            setPdfError("");
+            setPdfPages([]);
+            try {
+                const pdfjsLib = await import("pdfjs-dist");
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+                const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${originalPdfPath}` }).promise;
+                const pages: PdfPage[] = [];
+                for (let i = 1; i <= pdf.numPages; i++) {
+                    const page = await pdf.getPage(i);
+                    const viewport = page.getViewport({ scale: 1 });
+                    pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
+                }
+                setPdfPages(pages);
+            } catch {
+                setPdfError("We couldn't load this PDF. Please try again.");
             }
-            setPdfPages(pages);
         };
 
         loadPdf();
-    }, [doc?.original_pdf_path]);
+    }, [originalPdfPath]);
 
     // Render PDF pages on canvas
     useEffect(() => {
         if (!doc || pdfPages.length === 0) return;
 
         const renderPages = async () => {
-            const pdfjsLib = await import("pdfjs-dist");
-            pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-
-            const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${doc.original_pdf_path}` }).promise;
-
-            for (const pageInfo of pdfPages) {
-                const canvas = canvasRefs.current.get(pageInfo.pageNumber);
-                if (!canvas) continue;
-
-                const page = await pdf.getPage(pageInfo.pageNumber);
-                const container = containerRefs.current.get(pageInfo.pageNumber);
-                const containerWidth = container?.clientWidth || 800;
-                const scale = containerWidth / pageInfo.width;
-                const viewport = page.getViewport({ scale });
-
-                canvas.width = viewport.width;
-                canvas.height = viewport.height;
-
-                const ctx = canvas.getContext("2d")!;
-                await page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]).promise;
+            try {
+                const pdfjsLib = await import("pdfjs-dist");
+                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+                const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${doc.original_pdf_path}` }).promise;
+                for (const pageInfo of pdfPages) {
+                    const canvas = canvasRefs.current.get(pageInfo.pageNumber);
+                    if (!canvas) continue;
+                    const page = await pdf.getPage(pageInfo.pageNumber);
+                    const container = containerRefs.current.get(pageInfo.pageNumber);
+                    const containerWidth = container?.clientWidth || 800;
+                    const scale = containerWidth / pageInfo.width;
+                    const viewport = page.getViewport({ scale });
+                    canvas.width = viewport.width;
+                    canvas.height = viewport.height;
+                    const ctx = canvas.getContext("2d");
+                    if (!ctx) throw new Error("Canvas is unavailable");
+                    await page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]).promise;
+                }
+            } catch {
+                setPdfError("We couldn't display this PDF. Please try again.");
             }
         };
 
@@ -245,17 +266,19 @@ export default function DocumentDetail() {
     const saveFields = useCallback(async (fields: SignField[]) => {
         setFieldsSaving(true);
         setFieldsSaved(false);
-        const res = await fetch(`/api/documents/${docId}/fields`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ fields }),
-        });
-        if (res.ok) {
-            setFieldsSaving(false);
+        setFieldsError("");
+        try {
+            await requestJson(`/api/documents/${docId}/fields`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ fields }),
+            });
             setFieldsSaved(true);
             setTimeout(() => setFieldsSaved(false), 2000);
-            fetchDoc();
-        } else {
+            await fetchDoc();
+        } catch (error) {
+            setFieldsError(friendlyError(error, "We couldn't save your field changes."));
+        } finally {
             setFieldsSaving(false);
         }
     }, [docId, fetchDoc]);
@@ -283,13 +306,19 @@ export default function DocumentDetail() {
     }, [doc?.fields]);
 
     const saveSignatoryCount = useCallback(async (count: number) => {
-        const res = await fetch(`/api/documents/${docId}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ signatory_count: count }),
-        });
-        if (res.ok) {
-            fetchDoc();
+        setSignatorySaving(true);
+        setSignatoryError("");
+        try {
+            await requestJson(`/api/documents/${docId}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ signatory_count: count }),
+            });
+            await fetchDoc();
+        } catch (error) {
+            setSignatoryError(friendlyError(error, "We couldn't save the number of signatories."));
+        } finally {
+            setSignatorySaving(false);
         }
     }, [docId, fetchDoc]);
 
@@ -325,37 +354,42 @@ export default function DocumentDetail() {
 
     const createSigningLink = async () => {
         if (!signatoryName.trim()) {
-            alert("Please enter a signatory name.");
+            setLinkError("Enter a signatory name before creating a link.");
             return;
         }
 
-        const res = await fetch(`/api/documents/${docId}/links`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                signatory_name: signatoryName,
-                signer_index: signerIndex,
-                password: password || undefined,
-            }),
-        });
-        if (res.ok) {
-            const data = await res.json();
+        setLinkCreating(true);
+        setLinkError("");
+        try {
+            const data = await requestJson<SigningLink & { password: string }>(`/api/documents/${docId}/links`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ signatory_name: signatoryName, signer_index: signerIndex, password: password || undefined }),
+            });
             setCreatedLink(data);
             setShowLinkModal(true);
             setSignatoryName("");
             setPassword("");
             setShowPassword(false);
-            fetchDoc();
+            await fetchDoc();
+        } catch (error) {
+            setLinkError(friendlyError(error, "We couldn't create the signing link."));
+        } finally {
+            setLinkCreating(false);
         }
     };
 
     const expireLink = async (linkId: string) => {
         if (!confirm("This will expire the signing link and unlock the fields for this signatory. Continue?")) return;
-        const res = await fetch(`/api/documents/${docId}/links/${linkId}`, {
-            method: "PATCH",
-        });
-        if (res.ok) {
-            fetchDoc();
+        setExpiringLinkId(linkId);
+        setLinkError("");
+        try {
+            await requestJson(`/api/documents/${docId}/links/${linkId}`, { method: "PATCH" });
+            await fetchDoc();
+        } catch (error) {
+            setLinkError(friendlyError(error, "We couldn't cancel the signing link."));
+        } finally {
+            setExpiringLinkId(null);
         }
     };
 
@@ -371,13 +405,16 @@ export default function DocumentDetail() {
             document.body.appendChild(textArea);
             textArea.select();
             try {
-                document.execCommand("copy");
+                if (!document.execCommand("copy")) throw new Error("Copy unavailable");
             } catch {
-                // Ignore fallback failure
+                setCopyError("We couldn't copy that value. Select and copy it manually.");
+                document.body.removeChild(textArea);
+                return;
             }
             document.body.removeChild(textArea);
         }
         setCopiedField(field);
+        setCopyError("");
         setTimeout(() => setCopiedField(null), 2000);
     };
 
@@ -404,17 +441,11 @@ export default function DocumentDetail() {
     };
 
     if (loading) {
-        return (
-            <div className="w-full px-6 py-8">
-                <div className="flex flex-col items-center justify-center py-16 gap-3">
-                    <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading document...</span>
-                </div>
-            </div>
-        );
+        return <div className="w-full px-6 py-8"><PageLoading label="Loading document…" /></div>;
+    }
+
+    if (loadError) {
+        return <div className="w-full px-6 py-8"><PageError title="We couldn't load this document" message={loadError} onRetry={() => { setLoading(true); fetchDoc(); }} action={<Link href="/admin" className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">Dashboard</Link>} /></div>;
     }
 
     if (!doc) {
@@ -496,6 +527,12 @@ export default function DocumentDetail() {
                                 </span>
                             )}
                         </p>
+
+                        {pdfError ? (
+                            <InlineAlert message={pdfError} onRetry={() => { setPdfError(""); setPdfPages([]); fetchDoc(); }} className="mb-4" />
+                        ) : pdfPages.length === 0 ? (
+                            <PageLoading label="Loading PDF preview…" />
+                        ) : null}
 
                         <div className="space-y-6">
                             {pdfPages.map((page) => (
@@ -602,8 +639,9 @@ export default function DocumentDetail() {
                             />
                         </div>
                         <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                            Set how many people need to sign this document. Auto-saved on change.
+                            {signatorySaving ? "Saving signatory count…" : "Set how many people need to sign this document. Auto-saved on change."}
                         </p>
+                        {signatoryError && <InlineAlert message={signatoryError} onRetry={() => saveSignatoryCount(signatoryCount)} className="mt-3" />}
                     </div>
 
                     {/* Sign Fields */}
@@ -642,12 +680,10 @@ export default function DocumentDetail() {
                             <div className="mt-3 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
                                 {fieldsSaving ? (
                                     <>
-                                        <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24">
-                                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                                        </svg>
-                                        Saving fields...
+                                        <Spinner className="h-4 w-4" /> Saving fields…
                                     </>
+                                ) : fieldsError ? (
+                                    <button type="button" onClick={() => saveFields(doc.fields)} className="text-red-600 underline underline-offset-2 dark:text-red-400">Couldn&apos;t save fields — Retry</button>
                                 ) : fieldsSaved ? (
                                     <span className="text-green-600 dark:text-green-400">✓ Fields auto-saved</span>
                                 ) : (
@@ -729,11 +765,12 @@ export default function DocumentDetail() {
                                 </div>
                                 <button
                                     onClick={createSigningLink}
-                                    disabled={isSignerIndexLocked(signerIndex)}
+                                    disabled={isSignerIndexLocked(signerIndex) || linkCreating}
                                     className="w-full px-3 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
                                 >
-                                    {isSignerIndexLocked(signerIndex) ? "Link Already Active" : "Generate Link"}
+                                    {linkCreating ? "Creating link…" : isSignerIndexLocked(signerIndex) ? "Link Already Active" : "Generate Link"}
                                 </button>
+                                {linkError && <InlineAlert message={linkError} onRetry={linkError.startsWith("Enter") ? undefined : createSigningLink} />}
                             </div>
                         </div>
                     )}
@@ -778,10 +815,11 @@ export default function DocumentDetail() {
                                             {doc.status !== "signed" && link.status === "pending" && !link.is_expired && (
                                                 <button
                                                     onClick={() => expireLink(link.id)}
+                                                    disabled={expiringLinkId === link.id}
                                                     className="px-2 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded border border-red-300 dark:border-red-700"
                                                     title="Expire this signing link (cancel it) and unlock fields for editing"
                                                 >
-                                                    ✕ Cancel
+                                                    {expiringLinkId === link.id ? "Cancelling…" : "✕ Cancel"}
                                                 </button>
                                             )}
                                         </div>
@@ -807,6 +845,7 @@ export default function DocumentDetail() {
                             </ul>
                         )}
                     </div>
+                    {copyError && <InlineAlert message={copyError} className="mt-4" />}
                 </div>
             </div>
 

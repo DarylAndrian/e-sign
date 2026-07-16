@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Logo } from "@/components/Logo";
+import { InlineAlert, PageError, PageLoading, Spinner } from "@/components/Feedback";
+import { friendlyError, requestJson } from "@/lib/client";
 
 interface Document {
     id: string;
@@ -30,22 +32,31 @@ interface AuditLog {
 export default function AdminDashboard() {
     const [documents, setDocuments] = useState<Document[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState("");
     const [showUpload, setShowUpload] = useState(false);
     const [title, setTitle] = useState("");
     const [file, setFile] = useState<File | null>(null);
     const [uploading, setUploading] = useState(false);
+    const [uploadError, setUploadError] = useState("");
     const [showLogModal, setShowLogModal] = useState(false);
     const [logDocTitle, setLogDocTitle] = useState("");
+    const [logDocId, setLogDocId] = useState("");
     const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
     const [loadingLogs, setLoadingLogs] = useState(false);
+    const [logsError, setLogsError] = useState("");
+    const [deletingId, setDeletingId] = useState<string | null>(null);
     const [actionDropdown, setActionDropdown] = useState<string | null>(null);
     const router = useRouter();
 
     const fetchDocuments = async () => {
-        const res = await fetch("/api/documents");
-        const data = await res.json();
-        setDocuments(data);
-        setLoading(false);
+        setLoadError("");
+        try {
+            setDocuments(await requestJson<Document[]>("/api/documents"));
+        } catch (error) {
+            setLoadError(friendlyError(error, "We couldn't load your documents."));
+        } finally {
+            setLoading(false);
+        }
     };
 
     useEffect(() => {
@@ -66,48 +77,63 @@ export default function AdminDashboard() {
 
     const handleUpload = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!file || !title) return;
+        if (!file || !title.trim()) return;
+
+        if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
+            setUploadError("Choose a PDF file to upload.");
+            return;
+        }
 
         setUploading(true);
+        setUploadError("");
         const formData = new FormData();
         formData.append("title", title);
         formData.append("file", file);
 
-        const res = await fetch("/api/documents", {
-            method: "POST",
-            body: formData,
-        });
-
-        if (res.ok) {
-            const doc = await res.json();
+        try {
+            const doc = await requestJson<Document>("/api/documents", {
+                method: "POST",
+                body: formData,
+            });
             setTitle("");
             setFile(null);
             setShowUpload(false);
-            setUploading(false);
             router.push(`/admin/documents/${doc.id}`);
-        } else {
+        } catch (error) {
+            setUploadError(friendlyError(error, "We couldn't upload that PDF."));
+        } finally {
             setUploading(false);
-            alert("Upload failed");
         }
     };
 
     const handleDelete = async (id: string) => {
         if (!confirm("Are you sure you want to delete this document? This action cannot be undone.")) return;
-        await fetch(`/api/documents/${id}`, { method: "DELETE" });
-        fetchDocuments();
+        setDeletingId(id);
+        setLoadError("");
+        try {
+            await requestJson(`/api/documents/${id}`, { method: "DELETE" });
+            await fetchDocuments();
+        } catch (error) {
+            setLoadError(friendlyError(error, "We couldn't delete that document."));
+        } finally {
+            setDeletingId(null);
+        }
     };
 
     const handleViewLogs = async (docId: string, docTitle: string) => {
         setLogDocTitle(docTitle);
+        setLogDocId(docId);
         setLoadingLogs(true);
+        setLogsError("");
         setShowLogModal(true);
         setActionDropdown(null);
-        const res = await fetch(`/api/documents/${docId}/logs`);
-        if (res.ok) {
-            const data = await res.json();
-            setAuditLogs(data);
+        try {
+            setAuditLogs(await requestJson<AuditLog[]>(`/api/documents/${docId}/logs`));
+        } catch (error) {
+            setLogsError(friendlyError(error, "We couldn't load the audit log."));
+        } finally {
+            setLoadingLogs(false);
         }
-        setLoadingLogs(false);
     };
 
     const statusColor = (status: string) => {
@@ -204,6 +230,7 @@ export default function AdminDashboard() {
                                 className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
                                 placeholder="e.g., Employment Contract"
                                 required
+                                disabled={uploading}
                             />
                         </div>
                         <div>
@@ -216,6 +243,7 @@ export default function AdminDashboard() {
                                 onChange={(e) => setFile(e.target.files?.[0] || null)}
                                 className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900 dark:text-gray-100 file:text-gray-700 dark:file:text-gray-300"
                                 required
+                                disabled={uploading}
                             />
                         </div>
                         <button
@@ -223,20 +251,18 @@ export default function AdminDashboard() {
                             disabled={uploading}
                             className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
                         >
-                            {uploading ? "Uploading..." : "Upload"}
+                            {uploading && <Spinner className="mr-2 inline h-4 w-4 align-[-2px]" />}
+                            {uploading ? "Uploading…" : "Upload"}
                         </button>
+                        {uploadError && <InlineAlert message={uploadError} />}
                     </div>
                 </form>
             )}
 
             {loading ? (
-                <div className="flex flex-col items-center justify-center py-16 gap-3">
-                    <svg className="animate-spin h-8 w-8 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
-                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                    </svg>
-                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading documents...</span>
-                </div>
+                <PageLoading label="Loading documents…" />
+            ) : loadError ? (
+                <PageError title="We couldn't load your documents" message={loadError} onRetry={() => { setLoading(true); fetchDocuments(); }} />
             ) : documents.length === 0 ? (
                 <div className="text-center py-12">
                     <p className="text-gray-500 dark:text-gray-400 mb-4">No documents yet. Upload a PDF to get started.</p>
@@ -369,11 +395,12 @@ export default function AdminDashboard() {
                                                                 handleDelete(doc.id);
                                                             }}
                                                             className="action-dropdown-item delete-item"
+                                                            disabled={deletingId === doc.id}
                                                         >
                                                             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
                                                             </svg>
-                                                            Delete
+                                                            {deletingId === doc.id ? "Deleting…" : "Delete"}
                                                         </button>
                                                     </div>
                                                 )}
@@ -399,6 +426,7 @@ export default function AdminDashboard() {
                                 onClick={() => {
                                     setShowLogModal(false);
                                     setAuditLogs([]);
+                                    setLogsError("");
                                 }}
                                 className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
                             >
@@ -410,13 +438,9 @@ export default function AdminDashboard() {
 
                         <div className="overflow-y-auto flex-1 pr-1">
                             {loadingLogs ? (
-                                <div className="flex flex-col items-center justify-center py-8 gap-3">
-                                    <svg className="animate-spin h-6 w-6 text-indigo-600 dark:text-indigo-400" viewBox="0 0 24 24">
-                                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
-                                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                                    </svg>
-                                    <span className="text-sm text-gray-500 dark:text-gray-400">Loading logs...</span>
-                                </div>
+                                <PageLoading label="Loading audit log…" />
+                            ) : logsError ? (
+                                <InlineAlert message={logsError} onRetry={() => handleViewLogs(logDocId, logDocTitle)} />
                             ) : auditLogs.length === 0 ? (
                                 <div className="text-center py-8 text-gray-500 dark:text-gray-400">No audit logs found.</div>
                             ) : (
