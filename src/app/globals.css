@@ -2,78 +2,138 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
+  --surface: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --surface-muted: #e2e8f0;
+  --border: #d8e0ea;
+  --muted: #475569;
+  --subtle: #64748b;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #ffffff;
+  --primary-text: #4338ca;
+  --accent: #0f766e;
+  --accent-soft: #ccfbf1;
+  --success: #047857;
+  --success-soft: #d1fae5;
+  --warning: #a16207;
+  --warning-soft: #fef3c7;
+  --danger: #b91c1c;
+  --danger-soft: #fee2e2;
+  --ring: #6366f1;
+  --shadow-color: 15 23 42;
 }
 
 .dark {
-  --background: #0a0a0a;
-  --foreground: #ededed;
+  --background: #08111f;
+  --foreground: #e7edf5;
+  --surface: #111c2e;
+  --surface-subtle: #17243a;
+  --surface-muted: #21304a;
+  --border: #2d3b52;
+  --muted: #b6c2d3;
+  --subtle: #94a3b8;
+  --primary: #4f46e5;
+  --primary-hover: #4338ca;
+  --primary-foreground: #ffffff;
+  --primary-text: #a5b4fc;
+  --accent: #5eead4;
+  --accent-soft: #123d3a;
+  --success: #6ee7b7;
+  --success-soft: #12382f;
+  --warning: #fcd34d;
+  --warning-soft: #3b2e13;
+  --danger: #fca5a5;
+  --danger-soft: #431b24;
+  --ring: #818cf8;
+  --shadow-color: 0 0 0;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-surface-muted: var(--surface-muted);
+  --color-border: var(--border);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-text: var(--primary-text);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-ring: var(--ring);
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
 
-/* Action dropdown hover styles */
-.action-dropdown-item {
-  display: flex;
-  align-items: center;
-  gap: 0.625rem;
-  width: 100%;
-  text-align: left;
-  padding: 0.625rem 1rem;
-  font-size: 0.875rem;
-  color: var(--foreground);
-  border-left: 2px solid transparent;
-  cursor: pointer;
-  transition: all 150ms ease;
+* {
+  border-color: var(--border);
 }
 
-.action-dropdown-item:hover {
-  border-left-color: #6366f1;
-  padding-left: 1rem;
-}
-
-.action-dropdown-item.edit-log:hover {
-  background-color: #eef2ff;
-  color: #4338ca;
-}
-
-.action-dropdown-item.delete-item:hover {
-  background-color: #fef2f2;
-  color: #dc2626;
-  border-left-color: #ef4444;
-}
-
-.dark .action-dropdown-item.edit-log:hover {
-  background-color: rgba(49, 46, 129, 0.3);
-  color: #a5b4fc;
-}
-
-.dark .action-dropdown-item.delete-item:hover {
-  background-color: rgba(127, 29, 29, 0.3);
-  color: #fca5a5;
-  border-left-color: #ef4444;
-}
-
-@keyframes pulse {
-
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0.6;
-  }
+html {
+  background: var(--background);
 }
 
 body {
-  background: var(--background);
+  min-width: 320px;
+  overflow-x: clip;
+  background:
+    radial-gradient(circle at 8% 0%, color-mix(in srgb, var(--primary) 7%, transparent) 0, transparent 28rem),
+    var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), ui-sans-serif, system-ui, -apple-system, sans-serif;
+}
+
+button,
+a,
+input,
+select,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:not(:disabled),
+[role="button"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 3px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--primary) 28%, transparent);
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% { opacity: 1; }
+  50% { opacity: 0.68; }
+}
+
+.animate-pulse-soft {
+  animation: pulse-soft 2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

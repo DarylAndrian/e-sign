@@ -1,492 +1,433 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import {
+  ArrowDownUp,
+  CheckCircle2,
+  ChevronRight,
+  CircleDashed,
+  ClipboardList,
+  Clock3,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  FileCheck2,
+  FilePlus2,
+  Files,
+  Link2,
+  PenLine,
+  Plus,
+  Search,
+  Signature,
+  Trash2,
+  UploadCloud,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ThemeToggle } from "@/components/ThemeToggle";
-import { Logo } from "@/components/Logo";
-import { InlineAlert, PageError, PageLoading, Spinner } from "@/components/Feedback";
+import { useEffect, useMemo, useState } from "react";
+import { AppShell, PageHeader } from "@/components/AppShell";
+import { EmptyState, InlineAlert, PageLoading, Spinner } from "@/components/Feedback";
+import {
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuPortal,
+  DropdownMenuTrigger,
+  FieldLabel,
+  Input,
+  Select,
+} from "@/components/ui/primitives";
+import type { AuditLog, DocumentSummary } from "@/lib/api-types";
 import { friendlyError, requestJson } from "@/lib/client";
 
-interface Document {
-    id: string;
-    title: string;
-    status: string;
-    signatory_count: number;
-    signed_count: number;
-    link_count: number;
-    original_pdf_path: string;
-    signed_pdf_path: string | null;
-    created_at: string;
+type SortOrder = "newest" | "oldest";
+
+function statusTone(status: string): "neutral" | "primary" | "success" {
+  if (status === "active") return "primary";
+  if (status === "signed") return "success";
+  return "neutral";
 }
 
-interface AuditLog {
-    id: string;
-    document_id: string;
-    action: string;
-    details: string;
-    actor: string;
-    created_at: string;
+function formatDate(value: string, includeTime = false) {
+  const date = new Date(value);
+  return new Intl.DateTimeFormat(undefined, includeTime
+    ? { dateStyle: "medium", timeStyle: "short" }
+    : { dateStyle: "medium" }).format(date);
+}
+
+function auditIcon(action: string) {
+  const className = "h-4 w-4";
+  switch (action) {
+    case "document_created": return <FilePlus2 className={className} aria-hidden="true" />;
+    case "fields_saved": return <PenLine className={className} aria-hidden="true" />;
+    case "link_created": return <Link2 className={className} aria-hidden="true" />;
+    case "link_expired": return <Clock3 className={className} aria-hidden="true" />;
+    case "document_signed": return <Signature className={className} aria-hidden="true" />;
+    case "all_signed": return <CheckCircle2 className={className} aria-hidden="true" />;
+    case "document_deleted": return <Trash2 className={className} aria-hidden="true" />;
+    default: return <ClipboardList className={className} aria-hidden="true" />;
+  }
+}
+
+function Progress({ document }: { document: DocumentSummary }) {
+  const total = Math.max(document.signatory_count || document.link_count, 0);
+  const complete = Math.min(document.signed_count, total);
+  const percent = total > 0 ? Math.round((complete / total) * 100) : 0;
+  return (
+    <div className="min-w-28" aria-label={`${complete} of ${total} signatories signed`}>
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted">
+        <span>{total ? `${complete}/${total} signed` : "Not configured"}</span>
+        {total > 0 && <span>{percent}%</span>}
+      </div>
+      <div className="h-1.5 overflow-hidden rounded-full bg-surface-muted">
+        <div className="h-full rounded-full bg-primary transition-[width]" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
+  );
 }
 
 export default function AdminDashboard() {
-    const [documents, setDocuments] = useState<Document[]>([]);
-    const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState("");
-    const [showUpload, setShowUpload] = useState(false);
-    const [title, setTitle] = useState("");
-    const [file, setFile] = useState<File | null>(null);
-    const [uploading, setUploading] = useState(false);
-    const [uploadError, setUploadError] = useState("");
-    const [showLogModal, setShowLogModal] = useState(false);
-    const [logDocTitle, setLogDocTitle] = useState("");
-    const [logDocId, setLogDocId] = useState("");
-    const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-    const [loadingLogs, setLoadingLogs] = useState(false);
-    const [logsError, setLogsError] = useState("");
-    const [deletingId, setDeletingId] = useState<string | null>(null);
-    const [actionDropdown, setActionDropdown] = useState<string | null>(null);
-    const router = useRouter();
+  const [documents, setDocuments] = useState<DocumentSummary[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [showUpload, setShowUpload] = useState(false);
+  const [title, setTitle] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const [sort, setSort] = useState<SortOrder>("newest");
+  const [showLogModal, setShowLogModal] = useState(false);
+  const [logDocTitle, setLogDocTitle] = useState("");
+  const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
+  const [loadingLogs, setLoadingLogs] = useState(false);
+  const [logsError, setLogsError] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<DocumentSummary | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const router = useRouter();
 
-    const fetchDocuments = async () => {
-        setLoadError("");
-        try {
-            setDocuments(await requestJson<Document[]>("/api/documents"));
-        } catch (error) {
-            setLoadError(friendlyError(error, "We couldn't load your documents."));
-        } finally {
-            setLoading(false);
-        }
-    };
+  const fetchDocuments = async () => {
+    setLoadError("");
+    try {
+      setDocuments(await requestJson<DocumentSummary[]>("/api/documents"));
+    } catch (error) {
+      setLoadError(friendlyError(error, "We couldn't load your documents."));
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    useEffect(() => {
-        fetchDocuments();
-    }, []);
+  useEffect(() => { fetchDocuments(); }, []);
 
-    // Close dropdown on outside click
-    useEffect(() => {
-        const handler = (e: MouseEvent) => {
-            const target = e.target as HTMLElement;
-            if (!target.closest("[data-action-dropdown]")) {
-                setActionDropdown(null);
-            }
-        };
-        document.addEventListener("click", handler);
-        return () => document.removeEventListener("click", handler);
-    }, []);
+  const metrics = useMemo(() => ({
+    total: documents.length,
+    active: documents.filter((document) => document.status === "active").length,
+    signed: documents.filter((document) => document.status === "signed").length,
+    draft: documents.filter((document) => document.status === "draft").length,
+  }), [documents]);
 
-    const handleUpload = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!file || !title.trim()) return;
+  const visibleDocuments = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    return documents
+      .filter((document) => status === "all" || document.status === status)
+      .filter((document) => !normalized || document.title.toLowerCase().includes(normalized) || document.id.toLowerCase().includes(normalized))
+      .sort((a, b) => sort === "newest"
+        ? b.created_at.localeCompare(a.created_at)
+        : a.created_at.localeCompare(b.created_at));
+  }, [documents, query, sort, status]);
 
-        if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
-            setUploadError("Choose a PDF file to upload.");
-            return;
-        }
+  const handleUpload = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!file || !title.trim()) return;
+    if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
+      setUploadError("Choose a PDF file to upload.");
+      return;
+    }
+    setUploading(true);
+    setUploadError("");
+    const formData = new FormData();
+    formData.append("title", title.trim());
+    formData.append("file", file);
+    try {
+      const document = await requestJson<DocumentSummary>("/api/documents", { method: "POST", body: formData });
+      setTitle("");
+      setFile(null);
+      setShowUpload(false);
+      router.push(`/admin/documents/${document.id}`);
+    } catch (error) {
+      setUploadError(friendlyError(error, "We couldn't upload that PDF."));
+    } finally {
+      setUploading(false);
+    }
+  };
 
-        setUploading(true);
-        setUploadError("");
-        const formData = new FormData();
-        formData.append("title", title);
-        formData.append("file", file);
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeletingId(deleteTarget.id);
+    setLoadError("");
+    try {
+      await requestJson(`/api/documents/${deleteTarget.id}`, { method: "DELETE" });
+      setDeleteTarget(null);
+      await fetchDocuments();
+    } catch (error) {
+      setLoadError(friendlyError(error, "We couldn't delete that document."));
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
-        try {
-            const doc = await requestJson<Document>("/api/documents", {
-                method: "POST",
-                body: formData,
-            });
-            setTitle("");
-            setFile(null);
-            setShowUpload(false);
-            router.push(`/admin/documents/${doc.id}`);
-        } catch (error) {
-            setUploadError(friendlyError(error, "We couldn't upload that PDF."));
-        } finally {
-            setUploading(false);
-        }
-    };
+  const handleViewLogs = async (document: DocumentSummary) => {
+    setLogDocTitle(document.title);
+    setLoadingLogs(true);
+    setLogsError("");
+    setShowLogModal(true);
+    try {
+      setAuditLogs(await requestJson<AuditLog[]>(`/api/documents/${document.id}/logs`));
+    } catch (error) {
+      setLogsError(friendlyError(error, "We couldn't load the audit log."));
+    } finally {
+      setLoadingLogs(false);
+    }
+  };
 
-    const handleDelete = async (id: string) => {
-        if (!confirm("Are you sure you want to delete this document? This action cannot be undone.")) return;
-        setDeletingId(id);
-        setLoadError("");
-        try {
-            await requestJson(`/api/documents/${id}`, { method: "DELETE" });
-            await fetchDocuments();
-        } catch (error) {
-            setLoadError(friendlyError(error, "We couldn't delete that document."));
-        } finally {
-            setDeletingId(null);
-        }
-    };
+  const actionsFor = (document: DocumentSummary) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" aria-label={`Actions for ${document.title}`}>
+          <Ellipsis className="h-5 w-5" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuPortal>
+        <DropdownMenuContent>
+          <DropdownMenuItem onSelect={() => router.push(`/admin/documents/${document.id}`)}>
+            <PenLine className="h-4 w-4" aria-hidden="true" /> Edit document
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => handleViewLogs(document)}>
+            <ClipboardList className="h-4 w-4" aria-hidden="true" /> View audit log
+          </DropdownMenuItem>
+          <DropdownMenuItem destructive onSelect={() => setDeleteTarget(document)}>
+            <Trash2 className="h-4 w-4" aria-hidden="true" /> Delete document
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenuPortal>
+    </DropdownMenu>
+  );
 
-    const handleViewLogs = async (docId: string, docTitle: string) => {
-        setLogDocTitle(docTitle);
-        setLogDocId(docId);
-        setLoadingLogs(true);
-        setLogsError("");
-        setShowLogModal(true);
-        setActionDropdown(null);
-        try {
-            setAuditLogs(await requestJson<AuditLog[]>(`/api/documents/${docId}/logs`));
-        } catch (error) {
-            setLogsError(friendlyError(error, "We couldn't load the audit log."));
-        } finally {
-            setLoadingLogs(false);
-        }
-    };
+  return (
+    <AppShell actions={
+      <Button size="sm" onClick={() => setShowUpload(true)} aria-label="Upload PDF">
+        <Plus className="h-4 w-4" aria-hidden="true" />
+        <span className="hidden sm:inline">Upload PDF</span>
+        <span className="sm:hidden">Upload</span>
+      </Button>
+    }>
+      <PageHeader
+        eyebrow="Document operations"
+        title="Documents"
+        description="Prepare signature fields, share secure links, and track every document through completion."
+      />
 
-    const statusColor = (status: string) => {
-        switch (status) {
-            case "draft":
-                return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300";
-            case "active":
-                return "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300";
-            case "signed":
-                return "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300";
-            default:
-                return "bg-gray-100 text-gray-700 dark:bg-gray-700 dark:text-gray-300";
-        }
-    };
+      {loadError && <InlineAlert message={loadError} onRetry={() => { setLoading(true); fetchDocuments(); }} className="mt-6" />}
 
-    const getActionIcon = (action: string) => {
-        switch (action) {
-            case "document_created":
-                return "📄";
-            case "fields_saved":
-                return "✏️";
-            case "link_created":
-                return "🔗";
-            case "link_expired":
-                return "⏰";
-            case "document_signed":
-                return "✍️";
-            case "all_signed":
-                return "✅";
-            case "document_deleted":
-                return "🗑️";
-            default:
-                return "📋";
-        }
-    };
+      <section aria-label="Document overview" className="mt-7 grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {[
+          { label: "All documents", value: metrics.total, icon: Files, tone: "text-primary-text" },
+          { label: "In progress", value: metrics.active, icon: CircleDashed, tone: "text-primary-text" },
+          { label: "Completed", value: metrics.signed, icon: FileCheck2, tone: "text-success" },
+          { label: "Drafts", value: metrics.draft, icon: PenLine, tone: "text-muted" },
+        ].map((metric) => (
+          <Card key={metric.label} className="p-4 sm:p-5">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-semibold text-muted sm:text-sm">{metric.label}</p>
+                <p className="mt-1 text-2xl font-bold tracking-tight text-foreground sm:text-3xl">{metric.value}</p>
+              </div>
+              <div className={`rounded-xl bg-surface-subtle p-2.5 ${metric.tone}`}>
+                <metric.icon className="h-5 w-5" aria-hidden="true" />
+              </div>
+            </div>
+          </Card>
+        ))}
+      </section>
 
-    const truncateId = (id: string) => {
-        return id.length > 8 ? id.substring(0, 8) + "..." : id;
-    };
+      <Card className="mt-6 overflow-hidden">
+        <div className="flex flex-col gap-3 border-b border-border p-4 lg:flex-row lg:items-center lg:justify-between">
+          <div className="relative flex-1 lg:max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden="true" />
+            <Input aria-label="Search documents" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search by title or ID" className="pl-9" />
+          </div>
+          <div className="grid grid-cols-2 gap-2 lg:flex">
+            <Select aria-label="Filter by status" value={status} onChange={(event) => setStatus(event.target.value)} className="lg:w-40">
+              <option value="all">All statuses</option>
+              <option value="draft">Draft</option>
+              <option value="active">In progress</option>
+              <option value="signed">Completed</option>
+            </Select>
+            <div className="relative">
+              <ArrowDownUp className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden="true" />
+              <Select aria-label="Sort documents" value={sort} onChange={(event) => setSort(event.target.value as SortOrder)} className="pl-9 lg:w-40">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+              </Select>
+            </div>
+          </div>
+        </div>
 
-    return (
-        <div className="w-full px-6 py-8 max-w-7xl mx-auto">
-            <div className="flex items-center justify-between mb-8 pb-5 border-b border-gray-200/60 dark:border-gray-700/60">
-                <div className="flex items-center gap-2">
-                    <Logo showText={true} variant="mark-only" size="md" />
-                    <span className="text-sm font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-200/50 dark:border-slate-700/50 ml-2">
-                        Dashboard
-                    </span>
-                </div>
-                <div className="flex items-center gap-3">
-                    <button
-                        onClick={() => setShowUpload(!showUpload)}
-                        className={`px-4 py-2 text-white font-medium rounded-lg shadow-sm transition-all duration-200 cursor-pointer flex items-center gap-1.5 ${
-                            showUpload 
-                            ? "bg-slate-600 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600" 
-                            : "bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-700 hover:to-blue-700 hover:shadow-md"
-                        }`}
-                    >
-                        {showUpload ? (
-                            <>
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                                Cancel
-                            </>
-                        ) : (
-                            <>
-                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
-                                </svg>
-                                Upload PDF
-                            </>
-                        )}
-                    </button>
-                    <ThemeToggle />
-                </div>
+        {loading ? (
+          <PageLoading label="Loading documents…" />
+        ) : visibleDocuments.length === 0 ? (
+          <EmptyState
+            icon={Files}
+            title={documents.length ? "No documents match" : "No documents yet"}
+            description={documents.length ? "Adjust the search or filter to find what you need." : "Upload a PDF to configure signatories and begin collecting signatures."}
+            action={!documents.length ? <Button onClick={() => setShowUpload(true)}><Plus className="h-4 w-4" aria-hidden="true" /> Upload your first PDF</Button> : undefined}
+          />
+        ) : (
+          <>
+            <div className="hidden overflow-x-auto md:block">
+              <table className="w-full min-w-[850px] text-left text-sm">
+                <caption className="sr-only">Documents and signing progress</caption>
+                <thead className="bg-surface-subtle text-xs uppercase tracking-wide text-muted">
+                  <tr>
+                    <th scope="col" className="px-5 py-3.5">Document</th>
+                    <th scope="col" className="px-5 py-3.5">Progress</th>
+                    <th scope="col" className="px-5 py-3.5">Status</th>
+                    <th scope="col" className="px-5 py-3.5">Created</th>
+                    <th scope="col" className="px-5 py-3.5">Files</th>
+                    <th scope="col" className="px-5 py-3.5"><span className="sr-only">Actions</span></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {visibleDocuments.map((document) => (
+                    <tr key={document.id} className="transition-colors hover:bg-surface-subtle/70">
+                      <td className="px-5 py-4">
+                        <Link href={`/admin/documents/${document.id}`} className="inline-flex min-h-11 items-center font-bold text-foreground hover:text-primary-text">{document.title}</Link>
+                        <p className="mt-1 max-w-52 truncate font-mono text-xs text-subtle" title={document.id}>{document.id}</p>
+                      </td>
+                      <td className="px-5 py-4"><Progress document={document} /></td>
+                      <td className="px-5 py-4"><Badge tone={statusTone(document.status)}>{document.status === "active" ? "in progress" : document.status}</Badge></td>
+                      <td className="whitespace-nowrap px-5 py-4 text-muted">{formatDate(document.created_at)}</td>
+                      <td className="px-5 py-4">
+                        <div className="flex items-center gap-1">
+                          <a href={`/api/uploads/${document.original_pdf_path}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 font-semibold text-primary-text hover:bg-surface-subtle">
+                            <ExternalLink className="h-4 w-4" aria-hidden="true" /> Original
+                          </a>
+                          {document.signed_pdf_path && (
+                            <a href={`/api/uploads/${document.signed_pdf_path}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 font-semibold text-success hover:bg-success-soft">
+                              <Download className="h-4 w-4" aria-hidden="true" /> Signed
+                            </a>
+                          )}
+                        </div>
+                      </td>
+                      <td className="px-3 py-4 text-right">{actionsFor(document)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
 
-            {showUpload && (
-                <form
-                    onSubmit={handleUpload}
-                    className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm"
-                >
-                    <h2 className="text-lg font-semibold mb-4 text-gray-900 dark:text-gray-100">Upload New Document</h2>
-                    <div className="space-y-4">
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                                Document Title
-                            </label>
-                            <input
-                                type="text"
-                                value={title}
-                                onChange={(e) => setTitle(e.target.value)}
-                                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                placeholder="e.g., Employment Contract"
-                                required
-                                disabled={uploading}
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-                                PDF File
-                            </label>
-                            <input
-                                type="file"
-                                accept=".pdf"
-                                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                                className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 text-gray-900 dark:text-gray-100 file:text-gray-700 dark:file:text-gray-300"
-                                required
-                                disabled={uploading}
-                            />
-                        </div>
-                        <button
-                            type="submit"
-                            disabled={uploading}
-                            className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
-                        >
-                            {uploading && <Spinner className="mr-2 inline h-4 w-4 align-[-2px]" />}
-                            {uploading ? "Uploading…" : "Upload"}
-                        </button>
-                        {uploadError && <InlineAlert message={uploadError} />}
+            <div className="divide-y divide-border md:hidden">
+              {visibleDocuments.map((document) => (
+                <article key={document.id} className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <Badge tone={statusTone(document.status)}>{document.status === "active" ? "in progress" : document.status}</Badge>
+                      <h2 className="mt-2 truncate text-base font-bold text-foreground">{document.title}</h2>
+                      <p className="mt-1 text-xs text-muted">Created {formatDate(document.created_at)}</p>
                     </div>
-                </form>
-            )}
+                    {actionsFor(document)}
+                  </div>
+                  <div className="mt-4"><Progress document={document} /></div>
+                  <div className="mt-4 flex items-center gap-2 border-t border-border pt-3">
+                    <Link href={`/admin/documents/${document.id}`} className="inline-flex min-h-11 flex-1 items-center justify-between rounded-[10px] bg-primary px-3 text-sm font-bold text-white">
+                      Open document <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </Link>
+                    <a href={`/api/uploads/${document.original_pdf_path}`} target="_blank" rel="noreferrer" className="inline-flex h-11 w-11 items-center justify-center rounded-[10px] border border-border bg-surface text-primary-text" aria-label={`View original PDF for ${document.title}`}>
+                      <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                    </a>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </>
+        )}
+      </Card>
 
-            {loading ? (
-                <PageLoading label="Loading documents…" />
-            ) : loadError ? (
-                <PageError title="We couldn't load your documents" message={loadError} onRetry={() => { setLoading(true); fetchDocuments(); }} />
-            ) : documents.length === 0 ? (
-                <div className="text-center py-12">
-                    <p className="text-gray-500 dark:text-gray-400 mb-4">No documents yet. Upload a PDF to get started.</p>
-                    <button
-                        onClick={() => setShowUpload(true)}
-                        className="px-5 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium"
-                    >
-                        Upload PDF
-                    </button>
+      <Dialog
+        open={showUpload}
+        onOpenChange={(open) => { setShowUpload(open); if (!open) setUploadError(""); }}
+        title="Upload a document"
+        description="Add a PDF, then configure who needs to sign and where their signatures belong."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setShowUpload(false)} disabled={uploading}>Cancel</Button>
+            <Button type="submit" form="upload-document-form" disabled={uploading || !file || !title.trim()}>
+              {uploading ? <Spinner className="h-4 w-4" /> : <UploadCloud className="h-4 w-4" aria-hidden="true" />}
+              {uploading ? "Uploading…" : "Upload and configure"}
+            </Button>
+          </>
+        }
+      >
+        <form id="upload-document-form" onSubmit={handleUpload} className="space-y-5">
+          <div>
+            <FieldLabel htmlFor="document-title">Document title</FieldLabel>
+            <Input id="document-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Employment contract" required disabled={uploading} autoFocus />
+          </div>
+          <div>
+            <FieldLabel htmlFor="document-file">PDF file</FieldLabel>
+            <label htmlFor="document-file" className="flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-[14px] border-2 border-dashed border-border bg-surface-subtle px-5 py-6 text-center transition-colors hover:border-primary">
+              <UploadCloud className="h-7 w-7 text-primary-text" aria-hidden="true" />
+              <span className="mt-3 text-sm font-bold text-foreground">{file ? file.name : "Choose a PDF to upload"}</span>
+              <span className="mt-1 text-xs text-muted">PDF format only</span>
+            </label>
+            <input id="document-file" type="file" accept=".pdf,application/pdf" onChange={(event) => setFile(event.target.files?.[0] || null)} className="sr-only" required disabled={uploading} />
+          </div>
+          {uploadError && <InlineAlert message={uploadError} />}
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => { if (!open && !deletingId) setDeleteTarget(null); }}
+        title="Delete this document?"
+        description={deleteTarget ? `“${deleteTarget.title}” and its signing data will be permanently removed. This cannot be undone.` : undefined}
+        size="sm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setDeleteTarget(null)} disabled={Boolean(deletingId)}>Keep document</Button>
+            <Button variant="danger" onClick={handleDelete} disabled={Boolean(deletingId)}>
+              {deletingId ? <Spinner className="h-4 w-4" /> : <Trash2 className="h-4 w-4" aria-hidden="true" />}
+              {deletingId ? "Deleting…" : "Delete permanently"}
+            </Button>
+          </>
+        }
+      ><p className="text-sm text-muted">The original PDF, saved signature images, generated PDF, and audit entries associated with it will be deleted.</p></Dialog>
+
+      <Dialog open={showLogModal} onOpenChange={setShowLogModal} title={`Audit log${logDocTitle ? ` — ${logDocTitle}` : ""}`} description="A chronological record of document activity." size="lg">
+        {loadingLogs ? <PageLoading label="Loading audit log…" /> : logsError ? <InlineAlert message={logsError} /> : auditLogs.length === 0 ? (
+          <div className="py-10 text-center text-sm text-muted">No audit activity has been recorded.</div>
+        ) : (
+          <ol className="relative ml-3 space-y-5 border-l border-border pl-6">
+            {auditLogs.map((log) => (
+              <li key={log.id} className="relative">
+                <span className="absolute -left-[2.15rem] top-0 flex h-7 w-7 items-center justify-center rounded-full border border-border bg-surface text-primary-text">{auditIcon(log.action)}</span>
+                <div className="rounded-xl bg-surface-subtle p-4">
+                  <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
+                    <p className="text-sm font-bold capitalize text-foreground">{log.action.replaceAll("_", " ")}</p>
+                    <time className="text-xs text-subtle">{formatDate(log.created_at, true)}</time>
+                  </div>
+                  <p className="mt-2 text-sm leading-6 text-muted">{log.details}</p>
+                  <p className="mt-2 text-xs font-semibold text-subtle">Actor: {log.actor}</p>
                 </div>
-            ) : (
-                <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm overflow-visible">
-                    <div className="overflow-visible">
-                        <table className="w-full text-sm">
-                            <thead>
-                                <tr className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700">
-                                    <th className="text-left px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">ID</th>
-                                    <th className="text-left px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Document Name</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Signatories</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Status</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Original File</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Final File</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Created</th>
-                                    <th className="text-center px-4 py-3 font-semibold text-gray-700 dark:text-gray-300">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {documents.map((doc) => (
-                                    <tr
-                                        key={doc.id}
-                                        className="border-b border-gray-100 dark:border-gray-700 last:border-b-0 hover:bg-gray-50 dark:hover:bg-gray-700/30 transition-colors"
-                                    >
-                                        <td className="px-4 py-3">
-                                            <span className="font-mono text-xs text-gray-500 dark:text-gray-400" title={doc.id}>
-                                                {truncateId(doc.id)}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3">
-                                            <Link
-                                                href={`/admin/documents/${doc.id}`}
-                                                className="font-medium text-gray-900 dark:text-gray-100 hover:text-blue-600 dark:hover:text-blue-400"
-                                            >
-                                                {doc.title}
-                                            </Link>
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            <span className="text-gray-700 dark:text-gray-300">
-                                                {doc.signatory_count || doc.link_count}
-                                                {doc.link_count > 0 && (
-                                                    <span className="text-gray-400 dark:text-gray-500 ml-1">
-                                                        ({doc.signed_count}/{doc.link_count} signed)
-                                                    </span>
-                                                )}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            <span className={`px-2 py-0.5 text-xs font-medium rounded-full ${statusColor(doc.status)}`}>
-                                                {doc.status}
-                                            </span>
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            <a
-                                                href={`/api/uploads/${doc.original_pdf_path}`}
-                                                target="_blank"
-                                                className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
-                                            >
-                                                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                                </svg>
-                                                View
-                                            </a>
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            {doc.signed_pdf_path ? (
-                                                <a
-                                                    href={`/api/uploads/${doc.signed_pdf_path}`}
-                                                    target="_blank"
-                                                    className="inline-flex items-center gap-1 text-green-600 dark:text-green-400 hover:underline"
-                                                >
-                                                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                                                    </svg>
-                                                    Download
-                                                </a>
-                                            ) : (
-                                                <span className="text-gray-400 dark:text-gray-500">—</span>
-                                            )}
-                                        </td>
-                                        <td className="px-4 py-3 text-center text-gray-500 dark:text-gray-400 text-xs">
-                                            {new Date(doc.created_at).toLocaleDateString()}
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            <div className="relative inline-block" data-action-dropdown>
-                                                <button
-                                                    onClick={() => setActionDropdown(actionDropdown === doc.id ? null : doc.id)}
-                                                    className="p-1.5 rounded-md hover:bg-gray-100 dark:hover:bg-gray-600 transition-colors"
-                                                    title="Actions"
-                                                >
-                                                    <svg className="w-5 h-5 text-gray-500 dark:text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 5v.01M12 12v.01M12 19v.01M12 6a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2zm0 7a1 1 0 110-2 1 1 0 010 2z" />
-                                                    </svg>
-                                                </button>
-                                                {actionDropdown === doc.id && (
-                                    <div className="absolute right-0 top-full mt-1 w-44 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg z-50 py-1">
-                                                        <button
-                                                            onClick={() => {
-                                                                setActionDropdown(null);
-                                                                router.push(`/admin/documents/${doc.id}`);
-                                                            }}
-                                                            className="action-dropdown-item edit-log"
-                                                        >
-                                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
-                                                            </svg>
-                                                            Edit
-                                                        </button>
-                                                        <button
-                                                            onClick={() => handleViewLogs(doc.id, doc.title)}
-                                                            className="action-dropdown-item edit-log"
-                                                        >
-                                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
-                                                            </svg>
-                                                            Log
-                                                        </button>
-                                                        <div className="border-t border-gray-100 dark:border-gray-700 my-1"></div>
-                                                        <button
-                                                            onClick={() => {
-                                                                setActionDropdown(null);
-                                                                handleDelete(doc.id);
-                                                            }}
-                                                            className="action-dropdown-item delete-item"
-                                                            disabled={deletingId === doc.id}
-                                                        >
-                                                            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                                                            </svg>
-                                                            {deletingId === doc.id ? "Deleting…" : "Delete"}
-                                                        </button>
-                                                    </div>
-                                                )}
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            )}
-
-            {/* Audit Log Modal */}
-            {showLogModal && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-                    <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-lg w-full mx-4 max-h-[80vh] flex flex-col">
-                        <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100">
-                                Audit Log — {logDocTitle}
-                            </h3>
-                            <button
-                                onClick={() => {
-                                    setShowLogModal(false);
-                                    setAuditLogs([]);
-                                    setLogsError("");
-                                }}
-                                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                            >
-                                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                                </svg>
-                            </button>
-                        </div>
-
-                        <div className="overflow-y-auto flex-1 pr-1">
-                            {loadingLogs ? (
-                                <PageLoading label="Loading audit log…" />
-                            ) : logsError ? (
-                                <InlineAlert message={logsError} onRetry={() => handleViewLogs(logDocId, logDocTitle)} />
-                            ) : auditLogs.length === 0 ? (
-                                <div className="text-center py-8 text-gray-500 dark:text-gray-400">No audit logs found.</div>
-                            ) : (
-                                <div className="relative">
-                                    {/* Timeline line */}
-                                    <div className="absolute left-4 top-0 bottom-0 w-0.5 bg-gray-200 dark:bg-gray-600"></div>
-
-                                    <div className="space-y-4">
-                                        {auditLogs.map((log) => (
-                                            <div key={log.id} className="relative pl-10">
-                                                {/* Timeline dot */}
-                                                <div className="absolute left-2.5 top-1 w-3 h-3 rounded-full bg-blue-500 border-2 border-white dark:border-gray-800"></div>
-
-                                                <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3">
-                                                    <div className="flex items-center gap-2 mb-1">
-                                                        <span className="text-base">{getActionIcon(log.action)}</span>
-                                                        <span className="text-sm font-medium text-gray-800 dark:text-gray-200">
-                                                            {log.action.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase())}
-                                                        </span>
-                                                    </div>
-                                                    <p className="text-sm text-gray-600 dark:text-gray-400">{log.details}</p>
-                                                    <div className="flex items-center gap-3 mt-2 text-xs text-gray-400 dark:text-gray-500">
-                                                        <span>By: {log.actor}</span>
-                                                        <span>•</span>
-                                                        <span>{new Date(log.created_at).toLocaleString()}</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-
-                        <button
-                            onClick={() => {
-                                setShowLogModal(false);
-                                setAuditLogs([]);
-                            }}
-                            className="mt-4 w-full px-4 py-2 bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-200 rounded-md hover:bg-gray-300 dark:hover:bg-gray-500"
-                        >
-                            Close
-                        </button>
-                    </div>
-                </div>
-            )}
-        </div>
-    );
+              </li>
+            ))}
+          </ol>
+        )}
+      </Dialog>
+    </AppShell>
+  );
 }

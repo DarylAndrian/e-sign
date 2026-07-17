@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { getNetlifyStore } from './netlify-blobs';
 
 const isNetlify = !!process.env.NETLIFY || !!process.env.SITE_ID || !!process.env.URL;
 const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
@@ -11,8 +12,7 @@ const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
  */
 export async function storeFile(key: string, data: Buffer | Uint8Array): Promise<void> {
     if (isNetlify) {
-        const { getStore } = await import('@netlify/blobs');
-        const store = getStore('files');
+        const store = await getNetlifyStore('files');
         const ab = new Uint8Array(data).buffer as ArrayBuffer;
         await store.set(key, ab);
     } else {
@@ -29,8 +29,7 @@ export async function storeFile(key: string, data: Buffer | Uint8Array): Promise
  */
 export async function getFile(key: string): Promise<Buffer | null> {
     if (isNetlify) {
-        const { getStore } = await import('@netlify/blobs');
-        const store = getStore('files');
+        const store = await getNetlifyStore('files');
         const data = await store.get(key, { type: 'arrayBuffer' });
         if (!data) return null;
         return Buffer.from(data);
@@ -46,8 +45,7 @@ export async function getFile(key: string): Promise<Buffer | null> {
  */
 export async function deleteFile(key: string): Promise<void> {
     if (isNetlify) {
-        const { getStore } = await import('@netlify/blobs');
-        const store = getStore('files');
+        const store = await getNetlifyStore('files');
         await store.delete(key);
     } else {
         const filePath = path.join(UPLOADS_DIR, key);

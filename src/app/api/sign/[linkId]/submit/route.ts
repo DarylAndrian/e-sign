@@ -1,18 +1,50 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createAuditLog, getDocumentById, getSignFields, getSigningLinkById, getSigningLinks, updateDocument, updateSigningLink } from "@/lib/db";
+import {
+    completeDocumentSigning,
+    getDocumentById,
+    getSignFields,
+    getSigningLinkById,
+    getSigningLinks,
+    recordSigningSubmission,
+    rollbackSigningSubmission,
+} from "@/lib/db";
 import type { AuditLog, SigningLink } from "@/lib/db";
 import { overlaySignatureOnPdf } from "@/lib/pdf";
 import { generateId } from "@/lib/utils";
 import { deleteFile, getFile, storeFile } from "@/lib/storage";
 
+function getCompletedSigners(signatoryCount: number, links: SigningLink[]): SigningLink[] | null {
+    if (signatoryCount < 1) return null;
+
+    const signedByIndex = new Map<number, SigningLink>();
+    for (const link of links) {
+        if (
+            link.status === "signed"
+            && link.signature_image_path
+            && link.signer_index >= 1
+            && link.signer_index <= signatoryCount
+        ) {
+            signedByIndex.set(link.signer_index, link);
+        }
+    }
+
+    const signers: SigningLink[] = [];
+    for (let signerIndex = 1; signerIndex <= signatoryCount; signerIndex += 1) {
+        const signer = signedByIndex.get(signerIndex);
+        if (!signer) return null;
+        signers.push(signer);
+    }
+    return signers;
+}
+
 export async function POST(request: NextRequest, { params }: { params: Promise<{ linkId: string }> }) {
+    const { linkId } = await params;
     let signatureFileName: string | undefined;
-    let signedFileName: string | undefined;
-    let updatedLink = false;
+    let signatureRecorded = false;
+    let signAuditLogId: string | undefined;
     let documentId: string | undefined;
 
     try {
-        const { linkId } = await params;
         const link = await getSigningLinkById(linkId);
         if (!link) return NextResponse.json({ error: "Signing link not found." }, { status: 404 });
         if (link.status === "signed") return NextResponse.json({ error: "This document has already been signed." }, { status: 400 });
@@ -34,53 +66,87 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         await storeFile(signatureFileName, signatureBytes);
 
         const now = new Date().toISOString();
+        signAuditLogId = generateId();
+        const signLog: AuditLog = {
+            id: signAuditLogId,
+            document_id: documentId,
+            action: "document_signed",
+            details: `"${link.signatory_name}" (index ${link.signer_index}) signed the document.`,
+            actor: link.signatory_name,
+            created_at: now,
+        };
+        const recording = await recordSigningSubmission(linkId, signatureFileName, now, signLog);
+        if (recording.status !== "recorded") {
+            await deleteFile(signatureFileName).catch(() => undefined);
+            signatureFileName = undefined;
+            const errorByStatus = {
+                already_signed: "This document has already been signed.",
+                document_signed: "This document has already been completed.",
+                expired: "This signing link has expired.",
+                not_found: "Signing link not found.",
+            } as const;
+            return NextResponse.json(
+                { error: errorByStatus[recording.status] },
+                { status: recording.status === "not_found" ? 404 : 400 },
+            );
+        }
+        signatureRecorded = true;
+
+        const document = await getDocumentById(documentId);
+        if (!document) throw new Error("Document not found");
         const allLinks = await getSigningLinks(documentId);
-        const allOtherSignersHaveSigned = allLinks.filter((item) => item.id !== linkId).every((item) => item.status === "signed");
+        const signers = getCompletedSigners(document.signatory_count, allLinks);
+        if (!signers) {
+            return NextResponse.json({ success: true, allSigned: false });
+        }
 
-        if (allOtherSignersHaveSigned) {
-            const document = await getDocumentById(documentId);
-            if (!document) throw new Error("Document not found");
-            const originalPdf = await getFile(document.original_pdf_path);
-            if (!originalPdf) throw new Error("Original PDF not found");
-
-            const fields = await getSignFields(documentId);
-            const signers: SigningLink[] = [...allLinks.filter((item) => item.status === "signed"), { ...link, signature_image_path: signatureFileName }];
-            let currentPdfBytes: Uint8Array<ArrayBuffer> = new Uint8Array(originalPdf);
-            for (const signer of signers) {
-                if (!signer.signature_image_path) continue;
-                const image = await getFile(signer.signature_image_path);
-                if (!image) throw new Error("Saved signature image is missing");
-                const signerFields = fields.filter((field) => field.signer_index === signer.signer_index);
-                if (signerFields.length) currentPdfBytes = await overlaySignatureOnPdf(currentPdfBytes, image, signerFields);
+        const originalPdf = await getFile(document.original_pdf_path);
+        if (!originalPdf) throw new Error("Original PDF not found");
+        const fields = await getSignFields(documentId);
+        let currentPdfBytes: Uint8Array<ArrayBuffer> = new Uint8Array(originalPdf);
+        for (const signer of signers) {
+            const image = await getFile(signer.signature_image_path!);
+            if (!image) throw new Error(`Saved signature image is missing for signer ${signer.signer_index}`);
+            const signerFields = fields.filter((field) => field.signer_index === signer.signer_index);
+            if (signerFields.length) {
+                currentPdfBytes = await overlaySignatureOnPdf(currentPdfBytes, image, signerFields);
             }
-            signedFileName = `${documentId}-signed.pdf`;
-            await storeFile(signedFileName, Buffer.from(currentPdfBytes));
         }
 
-        const changedLink = await updateSigningLink(linkId, { status: "signed", signature_image_path: signatureFileName, signed_at: now });
-        if (!changedLink) throw new Error("Signing link could not be updated");
-        updatedLink = true;
+        const signedFileName = `${documentId}-signed.pdf`;
+        await storeFile(signedFileName, Buffer.from(currentPdfBytes));
+        const completion = await completeDocumentSigning(
+            documentId,
+            signedFileName,
+            now,
+            {
+                id: generateId(),
+                document_id: documentId,
+                action: "all_signed",
+                details: "All configured signatories have signed. Final PDF generated.",
+                actor: "system",
+                created_at: now,
+            },
+        );
+        if (completion === "not_found") throw new Error("Signed document could not be updated");
+        if (completion === "not_ready") throw new Error("The signer records changed while generating the final PDF");
 
-        if (signedFileName) {
-            const changedDocument = await updateDocument(documentId, { signed_pdf_path: signedFileName, status: "signed" });
-            if (!changedDocument) throw new Error("Signed document could not be updated");
-        }
-
-        const signLog: AuditLog = { id: generateId(), document_id: documentId, action: "document_signed", details: `"${link.signatory_name}" (index ${link.signer_index}) signed the document.`, actor: link.signatory_name, created_at: now };
-        await createAuditLog(signLog);
-        if (signedFileName) {
-            await createAuditLog({ id: generateId(), document_id: documentId, action: "all_signed", details: "All signatories have signed. Final PDF generated.", actor: "system", created_at: now });
-        }
-        return NextResponse.json({ success: true, allSigned: Boolean(signedFileName) });
+        return NextResponse.json({ success: true, allSigned: true });
     } catch (error) {
         console.error("Unable to submit signature", error);
-        if (updatedLink && documentId) {
-            const { linkId } = await params;
-            await updateSigningLink(linkId, { status: "pending", signature_image_path: null, signed_at: null }).catch(() => undefined);
-            await updateDocument(documentId, { status: "active", signed_pdf_path: null }).catch(() => undefined);
+        if (signatureRecorded && signatureFileName && signAuditLogId) {
+            const rolledBack = await rollbackSigningSubmission(linkId, signatureFileName, signAuditLogId).catch(() => false);
+            if (rolledBack) {
+                await deleteFile(signatureFileName).catch(() => undefined);
+            } else if (documentId) {
+                const document = await getDocumentById(documentId).catch(() => undefined);
+                if (document?.status === "signed" && document.signed_pdf_path) {
+                    return NextResponse.json({ success: true, allSigned: true });
+                }
+            }
+        } else if (signatureFileName) {
+            await deleteFile(signatureFileName).catch(() => undefined);
         }
-        if (signedFileName) await deleteFile(signedFileName).catch(() => undefined);
-        if (signatureFileName) await deleteFile(signatureFileName).catch(() => undefined);
         return NextResponse.json({ error: "We couldn't submit your signature. Please try again." }, { status: 500 });
     }
 }

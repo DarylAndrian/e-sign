@@ -1,916 +1,343 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback } from "react";
-import { useParams } from "next/navigation";
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Clipboard,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileSignature,
+  KeyRound,
+  Link2,
+  LockKeyhole,
+  Save,
+  Send,
+  Settings2,
+  Trash2,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
 import Link from "next/link";
-import { ThemeToggle } from "@/components/ThemeToggle";
-import { InlineAlert, PageError, PageLoading, Spinner } from "@/components/Feedback";
+import { useParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppShell, PageHeader } from "@/components/AppShell";
+import { InlineAlert, PageError, PageLoading, Spinner, Toast } from "@/components/Feedback";
+import { PdfWorkspace, type PdfField } from "@/components/PdfWorkspace";
+import { Badge, Button, Card, Dialog, FieldLabel, Input, Select } from "@/components/ui/primitives";
+import type { DocumentDetailData, SigningLink } from "@/lib/api-types";
 import { friendlyError, requestJson } from "@/lib/client";
 
-interface SignField {
-    id?: string;
-    page_number: number;
-    x: number;
-    y: number;
-    width: number;
-    height: number;
-    signer_index: number;
-    is_locked?: boolean;
+function generatedPassword() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*";
+  const values = new Uint32Array(16);
+  crypto.getRandomValues(values);
+  return Array.from(values, (value) => chars[value % chars.length]).join("");
 }
 
-interface SigningLink {
-    id: string;
-    signatory_name: string;
-    signatory_email: string | null;
-    signer_index: number;
-    status: string;
-    signed_at: string | null;
-    password?: string;
-    created_at: string;
-    expires_at: string | null;
-    is_expired?: boolean;
-}
-
-interface DocData {
-    id: string;
-    title: string;
-    status: string;
-    signatory_count: number;
-    original_pdf_path: string;
-    signed_pdf_path: string | null;
-    fields: SignField[];
-    links: SigningLink[];
-}
-
-interface PdfPage {
-    pageNumber: number;
-    width: number;
-    height: number;
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
 export default function DocumentDetail() {
-    const params = useParams();
-    const docId = params.id as string;
-    const [doc, setDoc] = useState<DocData | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [loadError, setLoadError] = useState("");
-    const [pdfPages, setPdfPages] = useState<PdfPage[]>([]);
-    const [pdfError, setPdfError] = useState("");
-    const [drawingField, setDrawingField] = useState<SignField | null>(null);
-    const [isDrawing, setIsDrawing] = useState(false);
-    const [drawStart, setDrawStart] = useState<{ x: number; y: number } | null>(null);
-    const [signerIndex, setSignerIndex] = useState(1);
-    const [hasAutoSelectedSigner, setHasAutoSelectedSigner] = useState(false);
-    const [signatoryName, setSignatoryName] = useState("");
-    const [signatoryCount, setSignatoryCount] = useState(1);
-    const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const fieldSaveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [fieldsSaving, setFieldsSaving] = useState(false);
-    const [fieldsSaved, setFieldsSaved] = useState(false);
-    const [fieldsError, setFieldsError] = useState("");
-    const [signatorySaving, setSignatorySaving] = useState(false);
-    const [signatoryError, setSignatoryError] = useState("");
-    const [createdLink, setCreatedLink] = useState<SigningLink & { password: string } | null>(null);
-    const [showLinkModal, setShowLinkModal] = useState(false);
-    const [copiedField, setCopiedField] = useState<string | null>(null);
-    const [password, setPassword] = useState("");
-    const [showPassword, setShowPassword] = useState(false);
-    const [linkCreating, setLinkCreating] = useState(false);
-    const [expiringLinkId, setExpiringLinkId] = useState<string | null>(null);
-    const [linkError, setLinkError] = useState("");
-    const [copyError, setCopyError] = useState("");
-    const canvasRefs = useRef<Map<number, HTMLCanvasElement>>(new Map());
-    const containerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
-    const fieldsModifiedByUserRef = useRef(false);
+  const params = useParams();
+  const docId = params.id as string;
+  const [doc, setDoc] = useState<DocumentDetailData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [signatoryCount, setSignatoryCount] = useState(1);
+  const [signerIndex, setSignerIndex] = useState(1);
+  const [fieldsSaving, setFieldsSaving] = useState(false);
+  const [fieldsSaved, setFieldsSaved] = useState(false);
+  const [fieldsError, setFieldsError] = useState("");
+  const [signatorySaving, setSignatorySaving] = useState(false);
+  const [signatoryError, setSignatoryError] = useState("");
+  const [signatoryName, setSignatoryName] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [linkCreating, setLinkCreating] = useState(false);
+  const [linkError, setLinkError] = useState("");
+  const [createdLink, setCreatedLink] = useState<(SigningLink & { password: string }) | null>(null);
+  const [copyState, setCopyState] = useState("");
+  const [copyError, setCopyError] = useState("");
+  const [expireTarget, setExpireTarget] = useState<SigningLink | null>(null);
+  const [expiring, setExpiring] = useState(false);
+  const fieldTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const countTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fieldRevision = useRef(0);
+  const fieldsDirty = useRef(false);
+  const countTouched = useRef(false);
 
-    const fetchDoc = useCallback(async () => {
-        setLoadError("");
-        try {
-            const data = await requestJson<DocData>(`/api/documents/${docId}`);
-            setDoc(data);
-            setSignatoryCount(Math.max(data.signatory_count || 1, 1));
-        } catch (error) {
-            setLoadError(friendlyError(error, "We couldn't load this document."));
-        } finally {
-            setLoading(false);
-        }
-    }, [docId]);
-
-    useEffect(() => {
-        fetchDoc();
-    }, [fetchDoc]);
-
-    // Auto-select the first signer index that doesn't have an active link
-    useEffect(() => {
-        if (!doc || hasAutoSelectedSigner) return;
-
-        const isLocked = (index: number) =>
-            doc.links.some(
-                (l) => l.signer_index === index && l.status === "pending" && !l.is_expired
-            );
-
-        // If the current signerIndex is locked, find the first unlocked one
-        if (isLocked(signerIndex)) {
-            const count = Math.max(signatoryCount, 1);
-            for (let i = 1; i <= count; i++) {
-                if (!isLocked(i)) {
-                    setSignerIndex(i);
-                    break;
-                }
-            }
-        }
-        setHasAutoSelectedSigner(true);
-    }, [doc, signerIndex, signatoryCount, hasAutoSelectedSigner]);
-
-    const originalPdfPath = doc?.original_pdf_path;
-
-    // Load PDF and get page dimensions
-    useEffect(() => {
-        if (!originalPdfPath) return;
-
-        const loadPdf = async () => {
-            setPdfError("");
-            setPdfPages([]);
-            try {
-                const pdfjsLib = await import("pdfjs-dist");
-                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-                const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${originalPdfPath}` }).promise;
-                const pages: PdfPage[] = [];
-                for (let i = 1; i <= pdf.numPages; i++) {
-                    const page = await pdf.getPage(i);
-                    const viewport = page.getViewport({ scale: 1 });
-                    pages.push({ pageNumber: i, width: viewport.width, height: viewport.height });
-                }
-                setPdfPages(pages);
-            } catch {
-                setPdfError("We couldn't load this PDF. Please try again.");
-            }
-        };
-
-        loadPdf();
-    }, [originalPdfPath]);
-
-    // Render PDF pages on canvas
-    useEffect(() => {
-        if (!doc || pdfPages.length === 0) return;
-
-        const renderPages = async () => {
-            try {
-                const pdfjsLib = await import("pdfjs-dist");
-                pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
-                const pdf = await pdfjsLib.getDocument({ url: `/api/uploads/${doc.original_pdf_path}` }).promise;
-                for (const pageInfo of pdfPages) {
-                    const canvas = canvasRefs.current.get(pageInfo.pageNumber);
-                    if (!canvas) continue;
-                    const page = await pdf.getPage(pageInfo.pageNumber);
-                    const container = containerRefs.current.get(pageInfo.pageNumber);
-                    const containerWidth = container?.clientWidth || 800;
-                    const scale = containerWidth / pageInfo.width;
-                    const viewport = page.getViewport({ scale });
-                    canvas.width = viewport.width;
-                    canvas.height = viewport.height;
-                    const ctx = canvas.getContext("2d");
-                    if (!ctx) throw new Error("Canvas is unavailable");
-                    await page.render({ canvasContext: ctx, viewport, canvas } as unknown as Parameters<typeof page.render>[0]).promise;
-                }
-            } catch {
-                setPdfError("We couldn't display this PDF. Please try again.");
-            }
-        };
-
-        renderPages();
-    }, [doc, pdfPages]);
-
-    const getRelativePosition = (e: React.MouseEvent, pageNumber: number) => {
-        const canvas = canvasRefs.current.get(pageNumber);
-        if (!canvas) return { x: 0, y: 0 };
-        const rect = canvas.getBoundingClientRect();
-        const x = ((e.clientX - rect.left) / rect.width) * 100;
-        const y = ((e.clientY - rect.top) / rect.height) * 100;
-        return { x, y };
-    };
-
-    // Check if a signer index has an active (non-expired, non-signed) link
-    const isSignerIndexLocked = (index: number) => {
-        if (!doc) return false;
-        return doc.links.some(
-            (l) => l.signer_index === index && l.status === "pending" && !l.is_expired
-        );
-    };
-
-    const handleMouseDown = (e: React.MouseEvent, pageNumber: number) => {
-        if (doc?.status === "signed") return;
-        if (isSignerIndexLocked(signerIndex)) return;
-        const pos = getRelativePosition(e, pageNumber);
-        setDrawStart(pos);
-        setIsDrawing(true);
-        setDrawingField({
-            page_number: pageNumber,
-            x: pos.x,
-            y: pos.y,
-            width: 0,
-            height: 0,
-            signer_index: signerIndex,
-        });
-    };
-
-    const handleMouseMove = (e: React.MouseEvent, pageNumber: number) => {
-        if (!isDrawing || !drawStart) return;
-        const pos = getRelativePosition(e, pageNumber);
-        const x = Math.min(drawStart.x, pos.x);
-        const y = Math.min(drawStart.y, pos.y);
-        const width = Math.abs(pos.x - drawStart.x);
-        const height = Math.abs(pos.y - drawStart.y);
-        setDrawingField({
-            page_number: pageNumber,
-            x,
-            y,
-            width,
-            height,
-            signer_index: signerIndex,
-        });
-    };
-
-    const handleMouseUp = () => {
-        if (!isDrawing || !drawingField) return;
-        setIsDrawing(false);
-        setDrawStart(null);
-
-        // Only add if the rectangle is big enough
-        if (drawingField.width > 1 && drawingField.height > 1) {
-            fieldsModifiedByUserRef.current = true;
-            setDoc((prev) => {
-                if (!prev) return prev;
-                return {
-                    ...prev,
-                    fields: [...prev.fields, drawingField],
-                };
-            });
-        }
-        setDrawingField(null);
-    };
-
-    const removeField = (index: number) => {
-        const field = doc?.fields[index];
-        if (field?.is_locked) return;
-        fieldsModifiedByUserRef.current = true;
-        setDoc((prev) => {
-            if (!prev) return prev;
-            return {
-                ...prev,
-                fields: prev.fields.filter((_, i) => i !== index),
-            };
-        });
-    };
-
-    const saveFields = useCallback(async (fields: SignField[]) => {
-        setFieldsSaving(true);
-        setFieldsSaved(false);
-        setFieldsError("");
-        try {
-            await requestJson(`/api/documents/${docId}/fields`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ fields }),
-            });
-            setFieldsSaved(true);
-            setTimeout(() => setFieldsSaved(false), 2000);
-            await fetchDoc();
-        } catch (error) {
-            setFieldsError(friendlyError(error, "We couldn't save your field changes."));
-        } finally {
-            setFieldsSaving(false);
-        }
-    }, [docId, fetchDoc]);
-
-    // Auto-save fields when they change (debounced)
-    useEffect(() => {
-        if (!doc) return;
-        // Only save if fields were modified by the user (not on initial load or server refetch)
-        if (!fieldsModifiedByUserRef.current) return;
-
-        if (fieldSaveTimeoutRef.current) {
-            clearTimeout(fieldSaveTimeoutRef.current);
-        }
-        fieldSaveTimeoutRef.current = setTimeout(() => {
-            fieldsModifiedByUserRef.current = false;
-            saveFields(doc.fields);
-        }, 1000);
-
-        return () => {
-            if (fieldSaveTimeoutRef.current) {
-                clearTimeout(fieldSaveTimeoutRef.current);
-            }
-        };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [doc?.fields]);
-
-    const saveSignatoryCount = useCallback(async (count: number) => {
-        setSignatorySaving(true);
-        setSignatoryError("");
-        try {
-            await requestJson(`/api/documents/${docId}`, {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ signatory_count: count }),
-            });
-            await fetchDoc();
-        } catch (error) {
-            setSignatoryError(friendlyError(error, "We couldn't save the number of signatories."));
-        } finally {
-            setSignatorySaving(false);
-        }
-    }, [docId, fetchDoc]);
-
-    // Debounced auto-save when signatoryCount changes
-    useEffect(() => {
-        if (!doc) return;
-        if (signatoryCount === doc.signatory_count) return;
-        if (signatoryCount < 1) return;
-
-        if (saveTimeoutRef.current) {
-            clearTimeout(saveTimeoutRef.current);
-        }
-        saveTimeoutRef.current = setTimeout(() => {
-            saveSignatoryCount(signatoryCount);
-        }, 500);
-
-        return () => {
-            if (saveTimeoutRef.current) {
-                clearTimeout(saveTimeoutRef.current);
-            }
-        };
-    }, [signatoryCount, doc, saveSignatoryCount]);
-
-    const generateAutoPassword = () => {
-        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%&*";
-        let result = "";
-        for (let i = 0; i < 16; i++) {
-            result += chars.charAt(Math.floor(Math.random() * chars.length));
-        }
-        setPassword(result);
-        setShowPassword(true);
-    };
-
-    const createSigningLink = async () => {
-        if (!signatoryName.trim()) {
-            setLinkError("Enter a signatory name before creating a link.");
-            return;
-        }
-
-        setLinkCreating(true);
-        setLinkError("");
-        try {
-            const data = await requestJson<SigningLink & { password: string }>(`/api/documents/${docId}/links`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ signatory_name: signatoryName, signer_index: signerIndex, password: password || undefined }),
-            });
-            setCreatedLink(data);
-            setShowLinkModal(true);
-            setSignatoryName("");
-            setPassword("");
-            setShowPassword(false);
-            await fetchDoc();
-        } catch (error) {
-            setLinkError(friendlyError(error, "We couldn't create the signing link."));
-        } finally {
-            setLinkCreating(false);
-        }
-    };
-
-    const expireLink = async (linkId: string) => {
-        if (!confirm("This will expire the signing link and unlock the fields for this signatory. Continue?")) return;
-        setExpiringLinkId(linkId);
-        setLinkError("");
-        try {
-            await requestJson(`/api/documents/${docId}/links/${linkId}`, { method: "PATCH" });
-            await fetchDoc();
-        } catch (error) {
-            setLinkError(friendlyError(error, "We couldn't cancel the signing link."));
-        } finally {
-            setExpiringLinkId(null);
-        }
-    };
-
-    const copyToClipboard = async (text: string, field: string) => {
-        try {
-            await navigator.clipboard.writeText(text);
-        } catch {
-            // Fallback for non-secure contexts
-            const textArea = document.createElement("textarea");
-            textArea.value = text;
-            textArea.style.position = "fixed";
-            textArea.style.left = "-9999px";
-            document.body.appendChild(textArea);
-            textArea.select();
-            try {
-                if (!document.execCommand("copy")) throw new Error("Copy unavailable");
-            } catch {
-                setCopyError("We couldn't copy that value. Select and copy it manually.");
-                document.body.removeChild(textArea);
-                return;
-            }
-            document.body.removeChild(textArea);
-        }
-        setCopiedField(field);
-        setCopyError("");
-        setTimeout(() => setCopiedField(null), 2000);
-    };
-
-    const getSignerColor = (index: number) => {
-        const colors = [
-            "rgba(59, 130, 246, 0.3)",  // blue
-            "rgba(16, 185, 129, 0.3)",   // green
-            "rgba(245, 158, 11, 0.3)",   // amber
-            "rgba(239, 68, 68, 0.3)",    // red
-            "rgba(139, 92, 246, 0.3)",   // violet
-        ];
-        return colors[index % colors.length];
-    };
-
-    const getSignerBorderColor = (index: number) => {
-        const colors = [
-            "rgb(59, 130, 246)",  // blue
-            "rgb(16, 185, 129)",   // green
-            "rgb(245, 158, 11)",   // amber
-            "rgb(239, 68, 68)",    // red
-            "rgb(139, 92, 246)",   // violet
-        ];
-        return colors[index % colors.length];
-    };
-
-    if (loading) {
-        return <div className="w-full px-6 py-8"><PageLoading label="Loading document…" /></div>;
+  const fetchDoc = useCallback(async () => {
+    setLoadError("");
+    try {
+      const data = await requestJson<DocumentDetailData>(`/api/documents/${docId}`);
+      setDoc(data);
+      setSignatoryCount(Math.max(data.signatory_count || 1, 1));
+      setSignerIndex((current) => Math.min(Math.max(current, 1), Math.max(data.signatory_count, 1)));
+    } catch (error) {
+      setLoadError(friendlyError(error, "We couldn't load this document."));
+    } finally {
+      setLoading(false);
     }
+  }, [docId]);
 
-    if (loadError) {
-        return <div className="w-full px-6 py-8"><PageError title="We couldn't load this document" message={loadError} onRetry={() => { setLoading(true); fetchDoc(); }} action={<Link href="/admin" className="rounded-md border border-gray-300 px-4 py-2 text-sm font-medium dark:border-gray-600">Dashboard</Link>} /></div>;
+  useEffect(() => { fetchDoc(); }, [fetchDoc]);
+
+  const isSignerLocked = useCallback((index: number) => Boolean(doc?.links.some((link) => link.signer_index === index && link.status === "pending" && !link.is_expired)), [doc?.links]);
+
+  useEffect(() => {
+    if (!doc || !countTouched.current || signatoryCount === doc.signatory_count || signatoryCount < 1 || signatoryCount > 20) return;
+    if (countTimer.current) clearTimeout(countTimer.current);
+    countTimer.current = setTimeout(async () => {
+      setSignatorySaving(true);
+      setSignatoryError("");
+      try {
+        await requestJson(`/api/documents/${docId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ signatory_count: signatoryCount }),
+        });
+        setDoc((current) => current ? { ...current, signatory_count: signatoryCount } : current);
+        setSignerIndex((current) => Math.min(current, signatoryCount));
+        countTouched.current = false;
+      } catch (error) {
+        setSignatoryError(friendlyError(error, "We couldn't save the number of signatories."));
+      } finally {
+        setSignatorySaving(false);
+      }
+    }, 600);
+    return () => { if (countTimer.current) clearTimeout(countTimer.current); };
+  }, [doc, docId, signatoryCount]);
+
+  const saveFields = useCallback(async (fields: PdfField[], revision: number) => {
+    setFieldsSaving(true);
+    setFieldsSaved(false);
+    setFieldsError("");
+    try {
+      const saved = await requestJson<PdfField[]>(`/api/documents/${docId}/fields`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ fields }),
+      });
+      if (revision === fieldRevision.current) {
+        fieldsDirty.current = false;
+        setDoc((current) => current ? { ...current, fields: saved, status: current.status === "draft" ? "active" : current.status } : current);
+      }
+      setFieldsSaved(true);
+      window.setTimeout(() => setFieldsSaved(false), 2400);
+    } catch (error) {
+      setFieldsError(friendlyError(error, "We couldn't save your field changes."));
+    } finally {
+      setFieldsSaving(false);
     }
+  }, [docId]);
 
-    if (!doc) {
-        return (
-            <div className="w-full px-6 py-8">
-                <div className="flex flex-col items-center justify-center py-16 gap-4">
-                    <svg className="h-16 w-16 text-gray-300 dark:text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9.172 16.172a4 4 0 015.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                    <span className="text-gray-500 dark:text-gray-400 text-lg font-medium">Document not found</span>
-                    <Link href="/" className="px-6 py-2 bg-blue-600 text-white rounded-md text-sm font-medium hover:bg-blue-700 transition-colors">
-                        ← Home
-                    </Link>
-                </div>
+  const handleFieldsChange = (fields: PdfField[]) => {
+    if (!doc || doc.status === "signed") return;
+    fieldRevision.current += 1;
+    fieldsDirty.current = true;
+    setDoc({ ...doc, fields });
+    if (fieldTimer.current) clearTimeout(fieldTimer.current);
+    const revision = fieldRevision.current;
+    fieldTimer.current = setTimeout(() => saveFields(fields, revision), 800);
+  };
+
+  useEffect(() => () => { if (fieldTimer.current) clearTimeout(fieldTimer.current); }, []);
+
+  const copyToClipboard = async (value: string, name: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopyState(name);
+      setCopyError("");
+      window.setTimeout(() => setCopyState(""), 2200);
+    } catch {
+      setCopyError("We couldn't copy that value. Select it and copy it manually.");
+    }
+  };
+
+  const createSigningLink = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!doc || !signatoryName.trim()) {
+      setLinkError("Enter a signatory name before creating a link.");
+      return;
+    }
+    if (!doc.fields.some((field) => field.signer_index === signerIndex)) {
+      setLinkError(`Place at least one field for signatory #${signerIndex} first.`);
+      return;
+    }
+    if (fieldsDirty.current || fieldsSaving) {
+      setLinkError("Wait for the field changes to finish saving, then try again.");
+      return;
+    }
+    setLinkCreating(true);
+    setLinkError("");
+    try {
+      const data = await requestJson<SigningLink & { password: string }>(`/api/documents/${docId}/links`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ signatory_name: signatoryName.trim(), signer_index: signerIndex, password: password || undefined }),
+      });
+      setCreatedLink(data);
+      setSignatoryName("");
+      setPassword("");
+      setShowPassword(false);
+      await fetchDoc();
+    } catch (error) {
+      setLinkError(friendlyError(error, "We couldn't create the signing link."));
+    } finally {
+      setLinkCreating(false);
+    }
+  };
+
+  const expireLink = async () => {
+    if (!expireTarget) return;
+    setExpiring(true);
+    setLinkError("");
+    try {
+      await requestJson(`/api/documents/${docId}/links/${expireTarget.id}`, { method: "PATCH" });
+      setExpireTarget(null);
+      await fetchDoc();
+    } catch (error) {
+      setLinkError(friendlyError(error, "We couldn't cancel the signing link."));
+    } finally {
+      setExpiring(false);
+    }
+  };
+
+  if (loading) return <AppShell><PageLoading label="Loading document…" /></AppShell>;
+  if (loadError) return <AppShell><PageError title="We couldn't load this document" message={loadError} onRetry={() => { setLoading(true); fetchDoc(); }} action={<Link href="/admin" className="inline-flex min-h-11 items-center rounded-[10px] border border-border px-4 text-sm font-semibold">Dashboard</Link>} /></AppShell>;
+  if (!doc) return <AppShell><PageError title="Document not found" message="It may have been deleted or the link is incorrect." action={<Link href="/admin" className="inline-flex min-h-11 items-center rounded-[10px] bg-primary px-4 text-sm font-semibold text-white">Back to documents</Link>} /></AppShell>;
+
+  const activeSignerFields = doc.fields.filter((field) => field.signer_index === signerIndex);
+  const completedLinks = doc.links.filter((link) => link.status === "signed").length;
+
+  return (
+    <AppShell actions={
+      <a href={`/api/uploads/${doc.original_pdf_path}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-[10px] border border-border bg-surface px-3 text-sm font-semibold text-foreground hover:bg-surface-subtle">
+        <ExternalLink className="h-4 w-4" aria-hidden="true" /><span className="hidden sm:inline">Original PDF</span><span className="sm:hidden">PDF</span>
+      </a>
+    }>
+      <Link href="/admin" className="mb-5 inline-flex min-h-11 items-center gap-2 rounded-lg pr-3 text-sm font-semibold text-muted hover:text-primary-text"><ArrowLeft className="h-4 w-4" aria-hidden="true" /> Documents</Link>
+      <PageHeader
+        eyebrow="Document setup"
+        title={doc.title}
+        description={`${doc.fields.length} signature field${doc.fields.length === 1 ? "" : "s"} · ${completedLinks}/${doc.signatory_count} signatories completed`}
+        actions={<Badge tone={doc.status === "signed" ? "success" : doc.status === "active" ? "primary" : "neutral"}>{doc.status === "active" ? "in progress" : doc.status}</Badge>}
+      />
+
+      <nav aria-label="Document setup stages" className="mt-7 grid gap-3 sm:grid-cols-3">
+        {[
+          { number: 1, title: "Configure signers", detail: `${signatoryCount} required`, icon: UsersRound },
+          { number: 2, title: "Place fields", detail: `${doc.fields.length} placed`, icon: FileSignature },
+          { number: 3, title: "Share links", detail: `${doc.links.length} created`, icon: Send },
+        ].map((stage) => (
+          <a key={stage.number} href={`#stage-${stage.number}`} className="flex min-h-20 items-center gap-3 rounded-[14px] border border-border bg-surface px-4 shadow-sm transition-colors hover:border-primary/50">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-subtle text-primary-text"><stage.icon className="h-5 w-5" aria-hidden="true" /></span>
+            <span><span className="block text-xs font-bold uppercase tracking-wider text-subtle">Step {stage.number}</span><span className="block text-sm font-bold text-foreground">{stage.title}</span><span className="block text-xs text-muted">{stage.detail}</span></span>
+          </a>
+        ))}
+      </nav>
+
+      <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+        <Card id="stage-1" className="scroll-mt-24 p-5 lg:col-start-2 lg:row-start-1">
+          <div className="flex items-center gap-3">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-subtle text-primary-text"><Settings2 className="h-5 w-5" aria-hidden="true" /></span>
+            <div><p className="text-xs font-bold uppercase tracking-wider text-subtle">Step 1</p><h2 className="font-bold text-foreground">Configure signers</h2></div>
+          </div>
+          <div className="mt-5">
+            <FieldLabel htmlFor="signatory-count">Number of signatories</FieldLabel>
+            <Input id="signatory-count" type="number" min={1} max={20} value={signatoryCount} disabled={doc.status === "signed" || signatorySaving} onChange={(event) => { countTouched.current = true; setSignatoryCount(clampCount(Number(event.target.value))); }} />
+            <div className="mt-2 min-h-5 text-xs text-muted" role="status" aria-live="polite">
+              {signatorySaving ? <span className="inline-flex items-center gap-2"><Spinner className="h-3.5 w-3.5" /> Saving…</span> : signatoryError ? <span className="text-danger">{signatoryError}</span> : "Between 1 and 20 people can sign."}
             </div>
-        );
-    }
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {Array.from({ length: signatoryCount }, (_, index) => index + 1).map((index) => {
+              const link = doc.links.find((item) => item.signer_index === index && !item.is_expired);
+              return <button type="button" key={index} onClick={() => setSignerIndex(index)} className={`min-h-14 rounded-[10px] border px-3 text-left text-sm transition-colors ${signerIndex === index ? "border-primary bg-indigo-50 text-indigo-950 dark:bg-indigo-950/40 dark:text-indigo-100" : "border-border bg-surface-subtle text-muted"}`}>
+                <span className="block font-bold">Signer #{index}</span><span className="block truncate text-xs">{link ? link.status : "Not shared"}</span>
+              </button>;
+            })}
+          </div>
+        </Card>
 
-    return (
-        <div className="w-full px-6 py-8">
-            <div className="flex items-center gap-2 mb-2">
-                <Link href="/admin" className="text-blue-600 dark:text-blue-400 hover:underline text-sm">
-                    ← Dashboard
-                </Link>
+        <Card id="stage-2" className="scroll-mt-24 p-4 sm:p-5 lg:col-start-1 lg:row-span-3 lg:row-start-1">
+          <div className="flex flex-col gap-4 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div><p className="text-xs font-bold uppercase tracking-wider text-subtle">Step 2</p><h2 className="text-lg font-bold text-foreground">Place signature fields</h2><p className="mt-1 text-sm text-muted">Draw on the PDF, then move, resize, or fine-tune the selected field.</p></div>
+            <div className="w-full sm:w-44"><FieldLabel htmlFor="active-signer" className="text-xs">Assign new fields to</FieldLabel><Select id="active-signer" value={signerIndex} onChange={(event) => setSignerIndex(Number(event.target.value))}>{Array.from({ length: signatoryCount }, (_, index) => <option key={index + 1} value={index + 1} disabled={isSignerLocked(index + 1)}>Signatory #{index + 1}{isSignerLocked(index + 1) ? " · locked" : ""}</option>)}</Select></div>
+          </div>
+
+          <div className="mt-4">
+            {isSignerLocked(signerIndex) && <div className="mb-4 flex items-start gap-3 rounded-[10px] bg-warning-soft p-3 text-sm text-warning"><LockKeyhole className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span>This signatory has an active link. Cancel the link before changing their fields.</span></div>}
+            <PdfWorkspace pdfUrl={`/api/uploads/${doc.original_pdf_path}`} fields={doc.fields} editable={doc.status !== "signed" && !isSignerLocked(signerIndex)} activeSignerIndex={signerIndex} onFieldsChange={handleFieldsChange} />
+          </div>
+
+          <div className="mt-5 border-t border-border pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-foreground">Fields for signatory #{signerIndex}</h3>
+              <span className="text-xs font-semibold text-muted" role="status" aria-live="polite">
+                {fieldsSaving ? <span className="inline-flex items-center gap-2"><Spinner className="h-3.5 w-3.5" /> Saving fields…</span> : fieldsError ? <button type="button" className="text-danger underline" onClick={() => saveFields(doc.fields, fieldRevision.current)}>Save failed · Retry</button> : fieldsSaved ? <span className="inline-flex items-center gap-1.5 text-success"><Check className="h-4 w-4" aria-hidden="true" /> Saved</span> : <span className="inline-flex items-center gap-1.5"><Save className="h-3.5 w-3.5" aria-hidden="true" /> Changes save automatically</span>}
+              </span>
             </div>
+            {activeSignerFields.length === 0 ? <p className="mt-3 rounded-[10px] bg-surface-subtle px-4 py-3 text-sm text-muted">No fields yet. Draw a rectangle on the relevant PDF page.</p> : <ul className="mt-3 grid gap-2 sm:grid-cols-2">{activeSignerFields.map((field) => <li key={field.id || `${field.page_number}-${field.x}-${field.y}`} className="flex min-h-11 items-center justify-between rounded-[10px] bg-surface-subtle px-3 text-sm"><span className="font-semibold text-foreground">Page {field.page_number}</span><span className="text-xs text-muted">{roundField(field.width)} × {roundField(field.height)}%</span>{field.is_locked && <LockKeyhole className="h-4 w-4 text-warning" aria-label="Locked" />}</li>)}</ul>}
+          </div>
+        </Card>
 
-            <div className="flex items-center justify-between mb-6">
+        <div id="stage-3" className="scroll-mt-24 space-y-6 lg:col-start-2 lg:row-start-2">
+          {doc.status !== "signed" && (
+            <Card className="p-5">
+              <div className="flex items-center gap-3"><span className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-subtle text-primary-text"><Link2 className="h-5 w-5" aria-hidden="true" /></span><div><p className="text-xs font-bold uppercase tracking-wider text-subtle">Step 3</p><h2 className="font-bold text-foreground">Create signing link</h2></div></div>
+              <form onSubmit={createSigningLink} className="mt-5 space-y-4">
+                <div><FieldLabel htmlFor="signatory-name">Signatory name</FieldLabel><Input id="signatory-name" value={signatoryName} onChange={(event) => setSignatoryName(event.target.value)} placeholder="e.g. Jordan Lee" required /></div>
+                <div><FieldLabel htmlFor="link-signer">Signatory slot</FieldLabel><Select id="link-signer" value={signerIndex} onChange={(event) => setSignerIndex(Number(event.target.value))}>{Array.from({ length: signatoryCount }, (_, index) => <option key={index + 1} value={index + 1} disabled={isSignerLocked(index + 1)}>Signatory #{index + 1}{isSignerLocked(index + 1) ? " · link active" : ""}</option>)}</Select></div>
                 <div>
-                    <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100">{doc.title}</h1>
-                    <span className="text-sm text-gray-500 dark:text-gray-400">Status: {doc.status}</span>
+                  <FieldLabel htmlFor="link-password">Password</FieldLabel>
+                  <div className="flex gap-2"><div className="relative min-w-0 flex-1"><Input id="link-password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Auto-generate if empty" className="pr-11" /><button type="button" onClick={() => setShowPassword((value) => !value)} className="absolute right-0 top-0 flex h-11 w-11 items-center justify-center rounded-[10px] text-muted" aria-label={showPassword ? "Hide password" : "Show password"}>{showPassword ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}</button></div><Button type="button" variant="outline" size="icon" onClick={() => { setPassword(generatedPassword()); setShowPassword(true); }} aria-label="Generate secure password"><KeyRound className="h-4 w-4" aria-hidden="true" /></Button></div>
+                  <p className="mt-2 text-xs leading-5 text-muted">A password is generated securely when this is left empty.</p>
                 </div>
-                <div className="flex items-center gap-2">
-                    <a
-                        href={`/api/uploads/${doc.original_pdf_path}`}
-                        target="_blank"
-                        className="px-3 py-1.5 text-sm text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md border border-gray-200 dark:border-gray-600"
-                    >
-                        View Original PDF
-                    </a>
-                    {doc.signed_pdf_path && (
-                        <a
-                            href={`/api/uploads/${doc.signed_pdf_path}`}
-                            target="_blank"
-                            className="px-3 py-1.5 text-sm text-green-600 dark:text-green-400 hover:bg-green-50 dark:hover:bg-green-900/30 rounded-md border border-green-300 dark:border-green-700"
-                        >
-                            View Signed PDF
-                        </a>
-                    )}
-                    <ThemeToggle />
-                </div>
-            </div>
+                {linkError && <InlineAlert message={linkError} />}
+                <Button type="submit" className="w-full" disabled={linkCreating || isSignerLocked(signerIndex) || fieldsSaving}>{linkCreating ? <Spinner className="h-4 w-4" /> : <Send className="h-4 w-4" aria-hidden="true" />}{linkCreating ? "Creating link…" : isSignerLocked(signerIndex) ? "Link already active" : "Create secure link"}</Button>
+              </form>
+            </Card>
+          )}
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                {/* PDF Viewer Column */}
-                <div className="lg:col-span-2 space-y-4">
-                    <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                        <div className="flex items-center justify-between mb-3">
-                            <h2 className="font-semibold text-gray-800 dark:text-gray-200">PDF Preview — Draw Signature Areas</h2>
-                            <div className="flex items-center gap-2">
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Assign to Signatory #:</label>
-                                <select
-                                    value={signerIndex}
-                                    onChange={(e) => setSignerIndex(parseInt(e.target.value))}
-                                    className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                >
-                                    {Array.from({ length: Math.max(signatoryCount, 1) }, (_, i) => (
-                                        <option key={i + 1} value={i + 1}>
-                                            #{i + 1}{isSignerIndexLocked(i + 1) ? " 🔒" : ""}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-                        </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                            Click and drag on the PDF to draw a rectangle for the signature area. Set the signatory index before drawing.
-                            {isSignerIndexLocked(signerIndex) && (
-                                <span className="text-amber-600 dark:text-amber-400 ml-1">
-                                    ⚠️ This signatory has an active signing link. Expire the link first to edit fields.
-                                </span>
-                            )}
-                        </p>
-
-                        {pdfError ? (
-                            <InlineAlert message={pdfError} onRetry={() => { setPdfError(""); setPdfPages([]); fetchDoc(); }} className="mb-4" />
-                        ) : pdfPages.length === 0 ? (
-                            <PageLoading label="Loading PDF preview…" />
-                        ) : null}
-
-                        <div className="space-y-6">
-                            {pdfPages.map((page) => (
-                                <div key={page.pageNumber} className="relative">
-                                    <div className="text-xs text-gray-400 dark:text-gray-500 mb-1">Page {page.pageNumber}</div>
-                                    <div
-                                        ref={(el) => {
-                                            if (el) containerRefs.current.set(page.pageNumber, el);
-                                        }}
-                                        className="relative inline-block w-full border border-gray-200 dark:border-gray-600"
-                                        style={{ cursor: doc.status !== "signed" && !isSignerIndexLocked(signerIndex) ? "crosshair" : "default" }}
-                                    >
-                                        <canvas
-                                            ref={(el) => {
-                                                if (el) canvasRefs.current.set(page.pageNumber, el);
-                                            }}
-                                            className="w-full"
-                                            onMouseDown={(e) => handleMouseDown(e, page.pageNumber)}
-                                            onMouseMove={(e) => handleMouseMove(e, page.pageNumber)}
-                                            onMouseUp={handleMouseUp}
-                                            onMouseLeave={handleMouseUp}
-                                        />
-
-                                        {/* Render saved fields */}
-                                        {doc.fields
-                                            .filter((f) => f.page_number === page.pageNumber)
-                                            .map((field, i) => (
-                                                <div
-                                                    key={i}
-                                                    className="absolute border-2 flex items-center justify-center cursor-pointer group"
-                                                    style={{
-                                                        left: `${field.x}%`,
-                                                        top: `${field.y}%`,
-                                                        width: `${field.width}%`,
-                                                        height: `${field.height}%`,
-                                                        backgroundColor: getSignerColor(field.signer_index),
-                                                        borderColor: getSignerBorderColor(field.signer_index),
-                                                        opacity: field.is_locked ? 0.7 : 1,
-                                                    }}
-                                                    title={`Signatory #${field.signer_index}${field.is_locked ? " (locked)" : ""} — Click × to remove`}
-                                                >
-                                                    <span className="text-xs font-bold opacity-60">
-                                                        #{field.signer_index}{field.is_locked ? " 🔒" : ""}
-                                                    </span>
-                                                    {doc.status !== "signed" && !field.is_locked && (
-                                                        <button
-                                                            onClick={(e) => {
-                                                                e.stopPropagation();
-                                                                const globalIndex = doc.fields.indexOf(field);
-                                                                removeField(globalIndex);
-                                                            }}
-                                                            className="absolute -top-2 -right-2 w-5 h-5 bg-red-500 text-white rounded-full text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                                                        >
-                                                            ×
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            ))}
-
-                                        {/* Render current drawing */}
-                                        {drawingField && drawingField.page_number === page.pageNumber && (
-                                            <div
-                                                className="absolute border-2 border-dashed pointer-events-none"
-                                                style={{
-                                                    left: `${drawingField.x}%`,
-                                                    top: `${drawingField.y}%`,
-                                                    width: `${drawingField.width}%`,
-                                                    height: `${drawingField.height}%`,
-                                                    backgroundColor: getSignerColor(signerIndex),
-                                                    borderColor: getSignerBorderColor(signerIndex),
-                                                }}
-                                            />
-                                        )}
-                                    </div>
-                                </div>
-                            ))}
-                        </div>
-                    </div>
-                </div>
-
-                {/* Sidebar */}
-                <div className="space-y-4">
-                    {/* Signatory Count */}
-                    <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                        <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">Signatory Setup</h3>
-                        <div className="flex items-center gap-2">
-                            <label className="text-sm text-gray-600 dark:text-gray-400 whitespace-nowrap">Number of Signatories:</label>
-                            <input
-                                type="number"
-                                min={1}
-                                max={20}
-                                value={signatoryCount}
-                                onChange={(e) => {
-                                    const val = parseInt(e.target.value);
-                                    if (isNaN(val) || val < 1) {
-                                        setSignatoryCount(1);
-                                    } else if (val > 20) {
-                                        setSignatoryCount(20);
-                                    } else {
-                                        setSignatoryCount(val);
-                                    }
-                                }}
-                                className="w-20 px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                            />
-                        </div>
-                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                            {signatorySaving ? "Saving signatory count…" : "Set how many people need to sign this document. Auto-saved on change."}
-                        </p>
-                        {signatoryError && <InlineAlert message={signatoryError} onRetry={() => saveSignatoryCount(signatoryCount)} className="mt-3" />}
-                    </div>
-
-                    {/* Sign Fields */}
-                    <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                        <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">
-                            Sign Fields ({doc.fields.length})
-                        </h3>
-                        {doc.fields.length === 0 ? (
-                            <p className="text-sm text-gray-500 dark:text-gray-400">No fields drawn yet.</p>
-                        ) : (
-                            <ul className="space-y-2 text-sm">
-                                {doc.fields.map((f, i) => (
-                                    <li key={i} className="flex items-center justify-between p-2 bg-gray-50 dark:bg-gray-700 rounded">
-                                        <span>
-                                            <span className="font-medium" style={{ color: getSignerBorderColor(f.signer_index) }}>
-                                                Signatory #{f.signer_index}
-                                            </span>
-                                            {` — Page ${f.page_number}`}
-                                            {f.is_locked && (
-                                                <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">🔒</span>
-                                            )}
-                                        </span>
-                                        {doc.status !== "signed" && !f.is_locked && (
-                                            <button
-                                                onClick={() => removeField(i)}
-                                                className="text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
-                                            >
-                                                ×
-                                            </button>
-                                        )}
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                        {doc.status !== "signed" && doc.fields.length > 0 && (
-                            <div className="mt-3 flex items-center justify-center gap-2 text-xs text-gray-500 dark:text-gray-400">
-                                {fieldsSaving ? (
-                                    <>
-                                        <Spinner className="h-4 w-4" /> Saving fields…
-                                    </>
-                                ) : fieldsError ? (
-                                    <button type="button" onClick={() => saveFields(doc.fields)} className="text-red-600 underline underline-offset-2 dark:text-red-400">Couldn&apos;t save fields — Retry</button>
-                                ) : fieldsSaved ? (
-                                    <span className="text-green-600 dark:text-green-400">✓ Fields auto-saved</span>
-                                ) : (
-                                    <span>Fields auto-save on change</span>
-                                )}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Create Signing Link */}
-                    {doc.status !== "signed" && (
-                        <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                            <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">Create Signing Link</h3>
-                            <div className="space-y-3">
-                                <div>
-                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signatory Name</label>
-                                    <input
-                                        type="text"
-                                        value={signatoryName}
-                                        onChange={(e) => setSignatoryName(e.target.value)}
-                                        placeholder="e.g., John Doe"
-                                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="text-sm text-gray-600 dark:text-gray-400">Signatory Index</label>
-                                    <select
-                                        value={signerIndex}
-                                        onChange={(e) => setSignerIndex(parseInt(e.target.value))}
-                                        className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                    >
-                                        {Array.from({ length: Math.max(signatoryCount, 1) }, (_, i) => (
-                                            <option key={i + 1} value={i + 1} disabled={isSignerIndexLocked(i + 1)}>
-                                                Signatory #{i + 1}{isSignerIndexLocked(i + 1) ? " (link active)" : ""}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
-                                <div>
-                                    <label className="text-sm text-gray-600 dark:text-gray-400">Password</label>
-                                    <div className="flex gap-2">
-                                        <div className="relative flex-1">
-                                            <input
-                                                type={showPassword ? "text" : "password"}
-                                                value={password}
-                                                onChange={(e) => setPassword(e.target.value)}
-                                                placeholder="Enter password or auto-generate"
-                                                className="w-full px-3 py-2 pr-10 border border-gray-300 dark:border-gray-600 rounded-md text-sm text-gray-900 dark:text-gray-100 bg-white dark:bg-gray-700"
-                                            />
-                                            <button
-                                                type="button"
-                                                onClick={() => setShowPassword(!showPassword)}
-                                                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
-                                            >
-                                                {showPassword ? (
-                                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.875 18.825A10.05 10.05 0 0112 19c-4.478 0-8.268-2.943-9.543-7a9.97 9.97 0 011.563-3.029m5.858.908a3 3 0 114.243 4.243M9.878 9.878l4.242 4.242M9.88 9.88l-3.29-3.29m7.532 7.532l3.29 3.29M3 3l3.59 3.59m0 0A9.953 9.953 0 0112 5c4.478 0 8.268 2.943 9.543 7a10.025 10.025 0 01-4.132 5.411m0 0L21 21" />
-                                                    </svg>
-                                                ) : (
-                                                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M2.458 12C3.732 7.943 7.523 5 12 5c4.478 0 8.268 2.943 9.542 7-1.274 4.057-5.064 7-9.542 7-4.477 0-8.268-2.943-9.542-7z" />
-                                                    </svg>
-                                                )}
-                                            </button>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={generateAutoPassword}
-                                            className="px-3 py-2 bg-amber-500 text-white rounded-md text-sm hover:bg-amber-600 whitespace-nowrap"
-                                            title="Auto-generate a secure password"
-                                        >
-                                            🔑 Auto
-                                        </button>
-                                    </div>
-                                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                                        Leave empty to auto-generate. Or type your own password.
-                                    </p>
-                                </div>
-                                <button
-                                    onClick={createSigningLink}
-                                    disabled={isSignerIndexLocked(signerIndex) || linkCreating}
-                                    className="w-full px-3 py-2 bg-green-600 text-white rounded-md text-sm hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
-                                >
-                                    {linkCreating ? "Creating link…" : isSignerIndexLocked(signerIndex) ? "Link Already Active" : "Generate Link"}
-                                </button>
-                                {linkError && <InlineAlert message={linkError} onRetry={linkError.startsWith("Enter") ? undefined : createSigningLink} />}
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Signing Links */}
-                    <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg p-4">
-                        <h3 className="font-semibold text-gray-800 dark:text-gray-200 mb-3">
-                            Signing Links ({doc.links.length})
-                        </h3>
-                        {doc.links.length === 0 ? (
-                            <p className="text-sm text-gray-500 dark:text-gray-400">No links created yet.</p>
-                        ) : (
-                            <ul className="space-y-3">
-                                {doc.links.map((link) => (
-                                    <li key={link.id} className="p-3 bg-gray-50 dark:bg-gray-700 rounded text-sm">
-                                        <div className="flex items-center justify-between">
-                                            <div>
-                                                <div className="font-medium text-gray-800 dark:text-gray-200">
-                                                    {link.signatory_name}
-                                                    <span className="ml-2 text-xs text-gray-400">#{link.signer_index}</span>
-                                                </div>
-                                                <div className="text-gray-500 dark:text-gray-400 text-xs mt-1">
-                                                    Status:{" "}
-                                                    <span
-                                                        className={
-                                                            link.is_expired
-                                                                ? "text-red-600 dark:text-red-400 font-medium"
-                                                                : link.status === "signed"
-                                                                    ? "text-green-600 dark:text-green-400 font-medium"
-                                                                    : "text-amber-600 dark:text-amber-400"
-                                                        }
-                                                    >
-                                                        {link.is_expired ? "expired" : link.status}
-                                                    </span>
-                                                </div>
-                                                {link.signed_at && (
-                                                    <div className="text-gray-400 dark:text-gray-500 text-xs">
-                                                        Signed: {new Date(link.signed_at).toLocaleString()}
-                                                    </div>
-                                                )}
-                                            </div>
-                                            {doc.status !== "signed" && link.status === "pending" && !link.is_expired && (
-                                                <button
-                                                    onClick={() => expireLink(link.id)}
-                                                    disabled={expiringLinkId === link.id}
-                                                    className="px-2 py-1 text-xs text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 rounded border border-red-300 dark:border-red-700"
-                                                    title="Expire this signing link (cancel it) and unlock fields for editing"
-                                                >
-                                                    {expiringLinkId === link.id ? "Cancelling…" : "✕ Cancel"}
-                                                </button>
-                                            )}
-                                        </div>
-                                        <div className="mt-2 flex flex-col gap-1">
-                                            {!link.is_expired && link.status === "pending" && (
-                                                <button
-                                                    onClick={() =>
-                                                        copyToClipboard(
-                                                            `${window.location.origin}/sign/${link.id}`,
-                                                            `link-${link.id}`
-                                                        )
-                                                    }
-                                                    className="text-blue-600 dark:text-blue-400 hover:underline text-xs text-left"
-                                                >
-                                                    {copiedField === `link-${link.id}`
-                                                        ? "✓ Copied!"
-                                                        : "Copy signing link"}
-                                                </button>
-                                            )}
-                                        </div>
-                                    </li>
-                                ))}
-                            </ul>
-                        )}
-                    </div>
-                    {copyError && <InlineAlert message={copyError} className="mt-4" />}
-                </div>
-            </div>
-
-            {/* Link Created Modal */}
-            {showLinkModal && createdLink && (
-                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-                    <div className="bg-white dark:bg-gray-800 rounded-lg p-6 max-w-md w-full mx-4">
-                        <h3 className="text-lg font-bold text-gray-900 dark:text-gray-100 mb-4">
-                            Signing Link Created
-                        </h3>
-                        <div className="space-y-3">
-                            <div>
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Signatory</label>
-                                <p className="font-medium text-gray-800 dark:text-gray-200">{createdLink.signatory_name}</p>
-                            </div>
-                            <div>
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Signing Link</label>
-                                <div className="flex items-center gap-2">
-                                    <input
-                                        readOnly
-                                        value={`${window.location.origin}/sign/${createdLink.id}`}
-                                        className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm bg-gray-50 dark:bg-gray-700 text-gray-800 dark:text-gray-200"
-                                    />
-                                    <button
-                                        onClick={() =>
-                                            copyToClipboard(
-                                                `${window.location.origin}/sign/${createdLink.id}`,
-                                                "modal-link"
-                                            )
-                                        }
-                                        className="px-3 py-2 bg-blue-600 text-white rounded text-sm"
-                                    >
-                                        {copiedField === "modal-link" ? "✓" : "Copy"}
-                                    </button>
-                                </div>
-                            </div>
-                            <div>
-                                <label className="text-sm text-gray-600 dark:text-gray-400">Password</label>
-                                <div className="flex items-center gap-2">
-                                    <input
-                                        readOnly
-                                        value={createdLink.password}
-                                        className="flex-1 px-3 py-2 border border-gray-300 dark:border-gray-600 rounded text-sm bg-gray-50 dark:bg-gray-700 font-mono text-gray-800 dark:text-gray-200"
-                                    />
-                                    <button
-                                        onClick={() => copyToClipboard(createdLink.password, "modal-pw")}
-                                        className="px-3 py-2 bg-blue-600 text-white rounded text-sm"
-                                    >
-                                        {copiedField === "modal-pw" ? "✓" : "Copy"}
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        <button
-                            onClick={() => {
-                                setShowLinkModal(false);
-                                setCreatedLink(null);
-                            }}
-                            className="mt-6 w-full px-4 py-2 bg-gray-200 dark:bg-gray-600 text-gray-800 dark:text-gray-200 rounded-md hover:bg-gray-300 dark:hover:bg-gray-500"
-                        >
-                            Close
-                        </button>
-                    </div>
-                </div>
-            )}
+          <Card className="p-5">
+            <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-foreground">Signing links</h2><p className="mt-1 text-xs text-muted">{doc.links.length} link{doc.links.length === 1 ? "" : "s"} created</p></div><Badge tone={completedLinks === signatoryCount && signatoryCount > 0 ? "success" : "neutral"}>{completedLinks}/{signatoryCount} signed</Badge></div>
+            {doc.links.length === 0 ? <div className="mt-4 rounded-[10px] bg-surface-subtle p-4 text-center text-sm text-muted">Links will appear here after they are created.</div> : <ul className="mt-4 space-y-3">{doc.links.map((link) => {
+              const expired = Boolean(link.is_expired || (link.expires_at && new Date(link.expires_at) < new Date()));
+              return <li key={link.id} className="rounded-[12px] border border-border bg-surface-subtle p-3">
+                <div className="flex items-start justify-between gap-3"><div className="min-w-0"><p className="truncate text-sm font-bold text-foreground">{link.signatory_name}</p><p className="mt-0.5 text-xs text-muted">Signatory #{link.signer_index}</p></div><Badge tone={expired ? "danger" : link.status === "signed" ? "success" : "warning"}>{expired ? "expired" : link.status}</Badge></div>
+                {link.signed_at && <p className="mt-2 text-xs text-muted">Signed {formatDate(link.signed_at)}</p>}
+                {!expired && link.status === "pending" && <div className="mt-3 flex gap-2"><Button variant="outline" size="sm" className="flex-1" onClick={() => copyToClipboard(`${window.location.origin}/sign/${link.id}`, `link-${link.id}`)}>{copyState === `link-${link.id}` ? <Check className="h-4 w-4" aria-hidden="true" /> : <Clipboard className="h-4 w-4" aria-hidden="true" />}{copyState === `link-${link.id}` ? "Copied" : "Copy link"}</Button><Button variant="ghost" size="sm" className="text-danger" onClick={() => setExpireTarget(link)}>Cancel</Button></div>}
+              </li>;
+            })}</ul>}
+            {copyError && <InlineAlert message={copyError} className="mt-4" />}
+          </Card>
         </div>
-    );
+      </div>
+
+      <Dialog open={Boolean(createdLink)} onOpenChange={(open) => { if (!open) { setCreatedLink(null); setCopyState(""); } }} title="Signing link created" description="Share the link and password separately. The password is shown only in this confirmation." size="md" footer={<Button onClick={() => setCreatedLink(null)}>Done</Button>}>
+        {createdLink && <div className="space-y-4">
+          <div className="flex items-center gap-3 rounded-[10px] bg-success-soft p-3 text-success"><CheckCircle2 className="h-5 w-5 shrink-0" aria-hidden="true" /><p className="text-sm font-semibold">Ready for {createdLink.signatory_name}</p></div>
+          <div><FieldLabel htmlFor="created-link">Signing link</FieldLabel><div className="flex gap-2"><Input id="created-link" readOnly value={`${window.location.origin}/sign/${createdLink.id}`} /><Button variant="outline" size="icon" onClick={() => copyToClipboard(`${window.location.origin}/sign/${createdLink.id}`, "created-link")} aria-label="Copy signing link">{copyState === "created-link" ? <Check className="h-4 w-4" aria-hidden="true" /> : <Clipboard className="h-4 w-4" aria-hidden="true" />}</Button></div></div>
+          <div><FieldLabel htmlFor="created-password">One-time password</FieldLabel><div className="flex gap-2"><Input id="created-password" readOnly value={createdLink.password} className="font-mono" /><Button variant="outline" size="icon" onClick={() => copyToClipboard(createdLink.password, "created-password")} aria-label="Copy signing password">{copyState === "created-password" ? <Check className="h-4 w-4" aria-hidden="true" /> : <Clipboard className="h-4 w-4" aria-hidden="true" />}</Button></div></div>
+          {copyError && <InlineAlert message={copyError} />}
+        </div>}
+      </Dialog>
+
+      <Dialog open={Boolean(expireTarget)} onOpenChange={(open) => { if (!open && !expiring) setExpireTarget(null); }} title="Cancel this signing link?" description="The recipient will no longer be able to use it, and their fields will be unlocked for editing." size="sm" footer={<><Button variant="outline" onClick={() => setExpireTarget(null)} disabled={expiring}>Keep link</Button><Button variant="danger" onClick={expireLink} disabled={expiring}>{expiring ? <Spinner className="h-4 w-4" /> : <Trash2 className="h-4 w-4" aria-hidden="true" />}{expiring ? "Cancelling…" : "Cancel link"}</Button></>}><p className="flex items-center gap-2 text-sm text-muted"><UserRound className="h-4 w-4" aria-hidden="true" /> {expireTarget?.signatory_name}</p></Dialog>
+      {copyState && <Toast message="Copied to clipboard" />}
+    </AppShell>
+  );
+}
+
+function clampCount(value: number) {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(Math.max(Math.round(value), 1), 20);
+}
+
+function roundField(value: number) {
+  return Math.round(value * 10) / 10;
 }
