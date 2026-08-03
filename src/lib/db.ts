@@ -320,12 +320,16 @@ export async function completeDocumentSigning(
       return 'already_completed';
     }
 
+    // signatory_count can be 0 for documents whose signatory count was never
+    // explicitly saved. Mirror getCompletedSigners' handling: a signature
+    // document always requires at least one signer.
+    const requiredSignerCount = Math.max(document.signatory_count, 1);
     const completedSignerIndexes = new Set(
       db.signing_links
         .filter(link => link.document_id === documentId && link.status === 'signed' && link.signature_image_path)
         .map(link => link.signer_index),
     );
-    for (let signerIndex = 1; signerIndex <= document.signatory_count; signerIndex += 1) {
+    for (let signerIndex = 1; signerIndex <= requiredSignerCount; signerIndex += 1) {
       if (!completedSignerIndexes.has(signerIndex)) return 'not_ready';
     }
 

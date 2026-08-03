@@ -212,6 +212,10 @@ export default function DocumentDetail() {
 
   const activeSignerFields = doc.fields.filter((field) => field.signer_index === signerIndex);
   const completedLinks = doc.links.filter((link) => link.status === "signed").length;
+  // signatory_count can be 0 for documents whose count was never explicitly
+  // saved; fall back to the number of signed links so progress reads sensibly
+  // (e.g. "1/1" rather than "1/0") and matches the completion logic.
+  const effectiveSignatoryCount = Math.max(doc.signatory_count, 1);
 
   return (
     <AppShell actions={
@@ -223,7 +227,7 @@ export default function DocumentDetail() {
       <PageHeader
         eyebrow="Document setup"
         title={doc.title}
-        description={`${doc.fields.length} signature field${doc.fields.length === 1 ? "" : "s"} · ${completedLinks}/${doc.signatory_count} signatories completed`}
+        description={`${doc.fields.length} signature field${doc.fields.length === 1 ? "" : "s"} · ${completedLinks}/${effectiveSignatoryCount} signatories completed`}
         actions={<Badge tone={doc.status === "signed" ? "success" : doc.status === "active" ? "primary" : "neutral"}>{doc.status === "active" ? "in progress" : doc.status}</Badge>}
       />
 
@@ -304,7 +308,7 @@ export default function DocumentDetail() {
           )}
 
           <Card className="p-5">
-            <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-foreground">Signing links</h2><p className="mt-1 text-xs text-muted">{doc.links.length} link{doc.links.length === 1 ? "" : "s"} created</p></div><Badge tone={completedLinks === signatoryCount && signatoryCount > 0 ? "success" : "neutral"}>{completedLinks}/{signatoryCount} signed</Badge></div>
+            <div className="flex items-center justify-between gap-3"><div><h2 className="font-bold text-foreground">Signing links</h2><p className="mt-1 text-xs text-muted">{doc.links.length} link{doc.links.length === 1 ? "" : "s"} created</p></div><Badge tone={completedLinks >= effectiveSignatoryCount && effectiveSignatoryCount > 0 ? "success" : "neutral"}>{completedLinks}/{effectiveSignatoryCount} signed</Badge></div>
             {doc.links.length === 0 ? <div className="mt-4 rounded-[10px] bg-surface-subtle p-4 text-center text-sm text-muted">Links will appear here after they are created.</div> : <ul className="mt-4 space-y-3">{doc.links.map((link) => {
               const expired = Boolean(link.is_expired || (link.expires_at && new Date(link.expires_at) < new Date()));
               return <li key={link.id} className="rounded-[12px] border border-border bg-surface-subtle p-3">

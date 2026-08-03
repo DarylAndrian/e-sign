@@ -14,7 +14,12 @@ import { generateId } from "@/lib/utils";
 import { deleteFile, getFile, storeFile } from "@/lib/storage";
 
 function getCompletedSigners(signatoryCount: number, links: SigningLink[]): SigningLink[] | null {
-    if (signatoryCount < 1) return null;
+    // A signature document always requires at least one signer. signatory_count
+    // can be 0 for documents whose signatory count was never explicitly saved
+    // (the admin UI defaults to 1 but only persists the value when changed).
+    // Treat anything below 1 as 1 so a single signed link still completes the
+    // document, matching the "1/1 signed" progress shown in the UI.
+    const requiredCount = Math.max(signatoryCount, 1);
 
     const signedByIndex = new Map<number, SigningLink>();
     for (const link of links) {
@@ -22,14 +27,14 @@ function getCompletedSigners(signatoryCount: number, links: SigningLink[]): Sign
             link.status === "signed"
             && link.signature_image_path
             && link.signer_index >= 1
-            && link.signer_index <= signatoryCount
+            && link.signer_index <= requiredCount
         ) {
             signedByIndex.set(link.signer_index, link);
         }
     }
 
     const signers: SigningLink[] = [];
-    for (let signerIndex = 1; signerIndex <= signatoryCount; signerIndex += 1) {
+    for (let signerIndex = 1; signerIndex <= requiredCount; signerIndex += 1) {
         const signer = signedByIndex.get(signerIndex);
         if (!signer) return null;
         signers.push(signer);
