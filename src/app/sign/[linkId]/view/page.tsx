@@ -190,7 +190,7 @@ export default function SignViewPage() {
           <h1 className="mt-5 text-2xl font-bold tracking-tight text-foreground">Signature submitted</h1>
           <p className="mt-2 text-sm leading-6 text-muted">Your signature was securely applied to the assigned fields.</p>
           {finalAvailable ? (
-            <a href={data.document.status === "signed" ? data.document.pdf_url : `/api/uploads/${data.document.id}-signed.pdf`} target="_blank" rel="noreferrer" className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-[10px] bg-success px-5 text-sm font-bold text-white dark:text-slate-950"><Download className="h-4 w-4" aria-hidden="true" /> Download signed PDF</a>
+            <a href={data.document.pdf_url} target="_blank" rel="noreferrer" className="mt-6 inline-flex min-h-12 items-center justify-center gap-2 rounded-[10px] bg-success px-5 text-sm font-bold text-white dark:text-slate-950"><Download className="h-4 w-4" aria-hidden="true" /> Download signed PDF</a>
           ) : (
             <div className="mt-6 rounded-[10px] bg-warning-soft p-4 text-sm leading-6 text-warning">The final PDF will be available when every required signatory has completed their fields.</div>
           )}

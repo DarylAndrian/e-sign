@@ -17,8 +17,8 @@ A web application for uploading PDF documents, defining signature fields, and co
 
 - **Framework:** [Next.js 15](https://nextjs.org/) (App Router)
 - **Styling:** [Tailwind CSS 4](https://tailwindcss.com/)
-- **PDF Handling:** [pdf-lib](https://pdf-lib.js.org/), [react-pdf](https://github.com/wojtekmaj/react-pdf)
-- **Signature Capture:** [signature_pad](https://github.com/szimek/signature_pad), [react-signature-canvas](https://github.com/agilgur5/react-signature-canvas)
+- **PDF Handling:** [pdf-lib](https://pdf-lib.js.org/) (signing), [pdf.js](https://mozilla.github.io/pdf.js/) (preview)
+- **Signature Capture:** built-in canvas signature pad
 - **Storage:** Local filesystem (dev) / [Netlify Blobs](https://docs.netlify.com/platform/limitations-and-considerations/#blobs) (production)
 - **Deployment:** [Netlify](https://www.netlify.com/)
 
@@ -50,7 +50,18 @@ A web application for uploading PDF documents, defining signature fields, and co
    npm run dev
    ```
 
-4. Open [http://localhost:3000](http://localhost:3000) in your browser.
+4. Open [http://localhost:3000](http://localhost:3000) in your browser and sign in (default: `admin` / `admin123`).
+
+### Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ADMIN_USERNAME` | `admin` | Admin login username |
+| `ADMIN_PASSWORD` | `admin123` | Admin login password — **change this in production** |
+| `AUTH_SECRET` | dev-only fallback | Secret used to sign admin session cookies — **set a long random value in production** |
+| `RETENTION_DAYS` | `7` | Documents, their PDFs, signatures, links and audit logs are deleted this many days after upload |
+
+Expired documents are removed automatically the next time the dashboard or a signing link is opened (checked at most every 10 minutes per server instance).
 
 ### Project Structure
 

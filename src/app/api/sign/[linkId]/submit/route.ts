@@ -12,6 +12,8 @@ import type { AuditLog, SigningLink } from "@/lib/db";
 import { overlaySignatureOnPdf } from "@/lib/pdf";
 import { generateId } from "@/lib/utils";
 import { deleteFile, getFile, storeFile } from "@/lib/storage";
+import { isDocumentExpired } from "@/lib/retention";
+import { hasSigningSession } from "@/lib/signing-session";
 
 function getCompletedSigners(signatoryCount: number, links: SigningLink[]): SigningLink[] | null {
     // A signature document always requires at least one signer. signatory_count
@@ -50,6 +52,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     let documentId: string | undefined;
 
     try {
+        if (!(await hasSigningSession(request, linkId))) {
+            return NextResponse.json({ error: "Your signing session has ended. Enter the document password again." }, { status: 401 });
+        }
         const link = await getSigningLinkById(linkId);
         if (!link) return NextResponse.json({ error: "Signing link not found." }, { status: 404 });
         if (link.status === "signed") return NextResponse.json({ error: "This document has already been signed." }, { status: 400 });
@@ -65,6 +70,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         const isPng = signatureBytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
         const isJpeg = signatureBytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
         if (!isPng && !isJpeg) return NextResponse.json({ error: "The signature image is invalid." }, { status: 400 });
+
+        const linkDocument = await getDocumentById(link.document_id);
+        if (!linkDocument || isDocumentExpired(linkDocument.created_at)) {
+            return NextResponse.json({ error: "This document is no longer available." }, { status: 410 });
+        }
 
         documentId = link.document_id;
         signatureFileName = `${generateId()}.${isPng ? "png" : "jpg"}`;

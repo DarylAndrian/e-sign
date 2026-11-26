@@ -3,16 +3,18 @@ import { getAllDocuments, createDocument, getSigningLinks, createAuditLog, getSi
 import type { Document, AuditLog } from "@/lib/db";
 import { generateId } from "@/lib/utils";
 import { deleteFile, storeFile } from "@/lib/storage";
+import { documentExpiresAt, purgeExpiredDocumentsIfDue } from "@/lib/retention";
 
 // GET /api/documents - List all documents
 export async function GET() {
     try {
+        await purgeExpiredDocumentsIfDue();
         const documents = await getAllDocuments();
         const results = [];
         for (const d of documents) {
             const links = await getSigningLinks(d.id);
             const fields = await getSignFields(d.id);
-            results.push({ ...d, link_count: links.length, signed_count: links.filter(l => l.status === 'signed').length, field_count: fields.length });
+            results.push({ ...d, expires_at: documentExpiresAt(d.created_at), link_count: links.length, signed_count: links.filter(l => l.status === 'signed').length, field_count: fields.length });
         }
         return NextResponse.json(results);
     } catch (error) {
@@ -50,7 +52,7 @@ export async function POST(request: NextRequest) {
         documentCreated = true;
         const auditLog: AuditLog = { id: generateId(), document_id: id, action: "document_created", details: `Document "${doc.title}" created.`, actor: "admin", created_at: now };
         await createAuditLog(auditLog);
-        return NextResponse.json(doc, { status: 201 });
+        return NextResponse.json({ ...doc, expires_at: documentExpiresAt(doc.created_at) }, { status: 201 });
     } catch (error) {
         console.error("Unable to create document", error);
         if (id && documentCreated) {

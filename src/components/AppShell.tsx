@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Logo } from "@/components/Logo";
+import { LogoutButton } from "@/components/LogoutButton";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
 export function AppShell({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
@@ -11,6 +12,7 @@ export function AppShell({ children, actions }: { children: ReactNode; actions?:
           <div className="flex items-center gap-2">
             {actions}
             <ThemeToggle />
+            <LogoutButton />
           </div>
         </div>
       </header>

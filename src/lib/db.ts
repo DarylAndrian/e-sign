@@ -187,6 +187,63 @@ export async function deleteDocument(id: string): Promise<void> {
   });
 }
 
+/** Storage keys (PDFs and signature images) that belong to a document. */
+function documentFileKeys(db: Database, document: Document): string[] {
+  const keys = [document.original_pdf_path];
+  if (document.signed_pdf_path) keys.push(document.signed_pdf_path);
+  for (const link of db.signing_links) {
+    if (link.document_id === document.id && link.signature_image_path) keys.push(link.signature_image_path);
+  }
+  return keys;
+}
+
+function removeDocumentRecords(db: Database, documentIds: Set<string>) {
+  const linkIds = new Set(db.signing_links.filter(l => documentIds.has(l.document_id)).map(l => l.id));
+  db.documents = db.documents.filter(d => !documentIds.has(d.id));
+  db.sign_fields = db.sign_fields.filter(f => !documentIds.has(f.document_id));
+  db.signing_links = db.signing_links.filter(l => !documentIds.has(l.document_id));
+  db.signing_sessions = db.signing_sessions.filter(s => !linkIds.has(s.link_id));
+  db.audit_logs = db.audit_logs.filter(l => !documentIds.has(l.document_id));
+}
+
+/**
+ * Remove a document and every record attached to it (fields, links, signing
+ * sessions, audit logs) in a single write. Returns the storage keys the caller
+ * should delete, or null when the document doesn't exist.
+ */
+export async function removeDocumentCascade(id: string): Promise<string[] | null> {
+  return mutateDb(db => {
+    const document = db.documents.find(d => d.id === id);
+    if (!document) return null;
+    const keys = documentFileKeys(db, document);
+    removeDocumentRecords(db, new Set([id]));
+    return keys;
+  });
+}
+
+/**
+ * Remove every document created before `cutoff`, with all attached records.
+ * Returns the storage keys the caller should delete.
+ */
+export async function removeDocumentsCreatedBefore(cutoff: Date): Promise<{ documentIds: string[]; fileKeys: string[] }> {
+  const cutoffIso = cutoff.toISOString();
+  return mutateDb(db => {
+    const expired = db.documents.filter(d => d.created_at < cutoffIso);
+    // Also sweep records left behind by documents deleted before cascading deletes existed.
+    const liveIds = new Set(db.documents.map(d => d.id));
+    const orphanIds = new Set([...db.sign_fields, ...db.signing_links, ...db.audit_logs]
+      .map(item => item.document_id)
+      .filter(documentId => !liveIds.has(documentId)));
+    if (!expired.length && !orphanIds.size) return { documentIds: [], fileKeys: [] };
+    const fileKeys = [
+      ...expired.flatMap(document => documentFileKeys(db, document)),
+      ...db.signing_links.filter(l => orphanIds.has(l.document_id) && l.signature_image_path).map(l => l.signature_image_path as string),
+    ];
+    removeDocumentRecords(db, new Set([...expired.map(d => d.id), ...orphanIds]));
+    return { documentIds: expired.map(d => d.id), fileKeys };
+  });
+}
+
 // Sign Fields
 export async function getSignFields(documentId: string): Promise<SignField[]> {
   const db = await readDb();
@@ -218,6 +275,123 @@ export async function updateSignField(id: string, updates: Partial<SignField>): 
     if (idx === -1) return undefined;
     db.sign_fields[idx] = { ...db.sign_fields[idx], ...updates };
     return db.sign_fields[idx];
+  });
+}
+
+/** Signers whose fields are frozen: they have a signed link or an active pending one. */
+function lockedSignerIndexes(db: Database, documentId: string, now: Date): Set<number> {
+  return new Set(db.signing_links
+    .filter(l => l.document_id === documentId)
+    .filter(l => l.status === 'signed' || !l.expires_at || new Date(l.expires_at) > now)
+    .map(l => l.signer_index));
+}
+
+const fieldKey = (f: Pick<SignField, 'page_number' | 'x' | 'y' | 'width' | 'height'>) =>
+  [f.page_number, f.x, f.y, f.width, f.height].map(n => Math.round(n * 1e4)).join(':');
+
+export type FieldInput = Pick<SignField, 'page_number' | 'x' | 'y' | 'width' | 'height' | 'signer_index'>;
+
+export type ReplaceSignFieldsResult =
+  | { status: 'saved'; fields: SignField[] }
+  | { status: 'not_found' }
+  | { status: 'document_signed' }
+  | { status: 'locked'; signer_index: number };
+
+/**
+ * Replace a document's fields in one write. Fields of locked signers (signed,
+ * or with an active link) are kept exactly as stored; a request that tries to
+ * add, move, resize or remove one is rejected.
+ */
+export async function replaceSignFields(documentId: string, inputs: FieldInput[], now = new Date()): Promise<ReplaceSignFieldsResult> {
+  return mutateDb(db => {
+    const docIdx = db.documents.findIndex(d => d.id === documentId);
+    if (docIdx === -1) return { status: 'not_found' };
+    if (db.documents[docIdx].status === 'signed') return { status: 'document_signed' };
+
+    const locked = lockedSignerIndexes(db, documentId, now);
+    const existing = db.sign_fields.filter(f => f.document_id === documentId);
+    for (const signerIndex of locked) {
+      const stored = existing.filter(f => f.signer_index === signerIndex).map(fieldKey).sort();
+      const incoming = inputs.filter(f => f.signer_index === signerIndex).map(fieldKey).sort();
+      if (stored.length !== incoming.length || stored.some((key, i) => key !== incoming[i])) {
+        return { status: 'locked', signer_index: signerIndex };
+      }
+    }
+
+    const createdAt = now.toISOString();
+    const kept = existing.filter(f => locked.has(f.signer_index)).map(f => ({ ...f, is_locked: true }));
+    const created: SignField[] = inputs
+      .filter(f => !locked.has(f.signer_index))
+      .map(f => ({
+        id: crypto.randomUUID(),
+        document_id: documentId,
+        page_number: f.page_number,
+        x: f.x,
+        y: f.y,
+        width: f.width,
+        height: f.height,
+        signer_index: f.signer_index,
+        created_at: createdAt,
+        is_locked: false,
+      }));
+
+    db.sign_fields = [...db.sign_fields.filter(f => f.document_id !== documentId), ...kept, ...created];
+    if (db.documents[docIdx].status === 'draft') {
+      db.documents[docIdx] = { ...db.documents[docIdx], status: 'active', updated_at: createdAt };
+    }
+    return { status: 'saved', fields: [...kept, ...created] };
+  });
+}
+
+export type CreateLinkResult = 'created' | 'not_found' | 'document_signed' | 'invalid_signer' | 'slot_taken';
+
+/**
+ * Create a signing link only if its signer slot is valid and free (no signed
+ * link and no active pending one), and lock that signer's fields in the same write.
+ */
+export async function createSigningLinkForFreeSlot(link: SigningLink, now = new Date()): Promise<CreateLinkResult> {
+  return mutateDb(db => {
+    const document = db.documents.find(d => d.id === link.document_id);
+    if (!document) return 'not_found';
+    if (document.status === 'signed') return 'document_signed';
+    if (link.signer_index < 1 || link.signer_index > Math.max(document.signatory_count, 1)) return 'invalid_signer';
+    if (lockedSignerIndexes(db, link.document_id, now).has(link.signer_index)) return 'slot_taken';
+    db.signing_links.push(link);
+    db.sign_fields = db.sign_fields.map(f =>
+      f.document_id === link.document_id && f.signer_index === link.signer_index ? { ...f, is_locked: true } : f);
+    return 'created';
+  });
+}
+
+export type UpdateSignatoryCountResult =
+  | { status: 'updated'; document: Document }
+  | { status: 'not_found' }
+  | { status: 'document_signed' }
+  | { status: 'below_linked'; minimum: number };
+
+/** Change the signatory count, refusing to drop slots that already have a link. */
+export async function updateSignatoryCount(documentId: string, count: number, now = new Date()): Promise<UpdateSignatoryCountResult> {
+  return mutateDb(db => {
+    const idx = db.documents.findIndex(d => d.id === documentId);
+    if (idx === -1) return { status: 'not_found' };
+    if (db.documents[idx].status === 'signed') return { status: 'document_signed' };
+    const minimum = Math.max(0, ...lockedSignerIndexes(db, documentId, now));
+    if (count < minimum) return { status: 'below_linked', minimum };
+    db.documents[idx] = { ...db.documents[idx], signatory_count: count, updated_at: now.toISOString() };
+    return { status: 'updated', document: db.documents[idx] };
+  });
+}
+
+export type DeleteSignFieldResult = 'deleted' | 'not_found' | 'locked';
+
+export async function deleteUnlockedSignField(documentId: string, fieldId: string, now = new Date()): Promise<DeleteSignFieldResult> {
+  return mutateDb(db => {
+    const field = db.sign_fields.find(f => f.id === fieldId && f.document_id === documentId);
+    const document = db.documents.find(d => d.id === documentId);
+    if (!field || !document) return 'not_found';
+    if (document.status === 'signed' || lockedSignerIndexes(db, documentId, now).has(field.signer_index)) return 'locked';
+    db.sign_fields = db.sign_fields.filter(f => f.id !== fieldId);
+    return 'deleted';
   });
 }
 

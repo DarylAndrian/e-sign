@@ -40,7 +40,7 @@ import {
   Input,
   Select,
 } from "@/components/ui/primitives";
-import type { AuditLog, DocumentSummary } from "@/lib/api-types";
+import { expiryLabel, type AuditLog, type DocumentSummary } from "@/lib/api-types";
 import { friendlyError, requestJson } from "@/lib/client";
 
 type SortOrder = "newest" | "oldest";
@@ -228,7 +228,7 @@ export default function AdminDashboard() {
       <PageHeader
         eyebrow="Document operations"
         title="Documents"
-        description="Prepare signature fields, share secure links, and track every document through completion."
+        description="Prepare signature fields, share secure links, and track every document through completion. Documents and their files are deleted automatically after the retention period."
       />
 
       {loadError && <InlineAlert message={loadError} onRetry={() => { setLoading(true); fetchDocuments(); }} className="mt-6" />}
@@ -310,7 +310,7 @@ export default function AdminDashboard() {
                       </td>
                       <td className="px-5 py-4"><Progress document={document} /></td>
                       <td className="px-5 py-4"><Badge tone={statusTone(document.status)}>{document.status === "active" ? "in progress" : document.status}</Badge></td>
-                      <td className="whitespace-nowrap px-5 py-4 text-muted">{formatDate(document.created_at)}</td>
+                      <td className="whitespace-nowrap px-5 py-4 text-muted">{formatDate(document.created_at)}<span className="mt-1 block text-xs text-subtle" title={formatDate(document.expires_at, true)}>{expiryLabel(document.expires_at)}</span></td>
                       <td className="px-5 py-4">
                         <div className="flex items-center gap-1">
                           <a href={`/api/uploads/${document.original_pdf_path}`} target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2.5 font-semibold text-primary-text hover:bg-surface-subtle">
@@ -337,7 +337,7 @@ export default function AdminDashboard() {
                     <div className="min-w-0">
                       <Badge tone={statusTone(document.status)}>{document.status === "active" ? "in progress" : document.status}</Badge>
                       <h2 className="mt-2 truncate text-base font-bold text-foreground">{document.title}</h2>
-                      <p className="mt-1 text-xs text-muted">Created {formatDate(document.created_at)}</p>
+                      <p className="mt-1 text-xs text-muted">Created {formatDate(document.created_at)} · <span title={formatDate(document.expires_at, true)}>{expiryLabel(document.expires_at)}</span></p>
                     </div>
                     {actionsFor(document)}
                   </div>

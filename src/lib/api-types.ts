@@ -19,6 +19,8 @@ export interface DocumentSummary {
   original_pdf_path: string;
   signed_pdf_path: string | null;
   created_at: string;
+  /** When the document and its files are automatically deleted. */
+  expires_at: string;
 }
 
 export interface AuditLog {
@@ -50,6 +52,7 @@ export interface DocumentDetailData {
   signatory_count: number;
   original_pdf_path: string;
   signed_pdf_path: string | null;
+  expires_at: string;
   fields: PdfField[];
   links: SigningLink[];
 }
@@ -68,4 +71,11 @@ export interface SignVerificationData {
   status: string;
   signed_at: string | null;
   fields: PdfField[];
+}
+
+export function expiryLabel(expiresAt: string, now = Date.now()) {
+  const days = Math.ceil((new Date(expiresAt).getTime() - now) / (24 * 60 * 60 * 1000));
+  if (days <= 0) return "Deleting soon";
+  if (days === 1) return "Deletes within 1 day";
+  return `Deletes in ${days} days`;
 }

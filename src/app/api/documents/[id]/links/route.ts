@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSigningLinks, createSigningLink, getSignFields, createAuditLog, updateSignField } from "@/lib/db";
+import { getDocumentById, getSigningLinks, createSigningLinkForFreeSlot, createAuditLog } from "@/lib/db";
 import type { SigningLink, AuditLog } from "@/lib/db";
 import { generateId, generatePassword } from "@/lib/utils";
 import bcrypt from "bcryptjs";
@@ -51,7 +51,7 @@ export async function POST(
     if (typeof signatory_name !== "string" || !signatory_name.trim()) {
         return NextResponse.json({ error: "A signatory name is required." }, { status: 400 });
     }
-    if (!Number.isInteger(signer_index) || !signer_index || signer_index < 1 || signer_index > Math.max(document.signatory_count, 1)) {
+    if (typeof signer_index !== "number" || !Number.isInteger(signer_index) || signer_index < 1 || signer_index > Math.max(document.signatory_count, 1)) {
         return NextResponse.json({ error: "Choose a valid signatory." }, { status: 400 });
     }
 
@@ -66,7 +66,7 @@ export async function POST(
         document_id: id,
         password_hash: passwordHash,
         signatory_name: signatory_name.trim(),
-        signatory_email: signatory_email || null,
+        signatory_email: typeof signatory_email === "string" && signatory_email.trim() ? signatory_email.trim() : null,
         signer_index,
         status: "pending",
         signature_image_path: null,
@@ -74,14 +74,16 @@ export async function POST(
         created_at: now,
         expires_at: null,
     };
-    await createSigningLink(link);
-
-    // Lock fields for this signer_index
-    const fields = await getSignFields(id);
-    for (const field of fields) {
-        if (field.signer_index === signer_index && !field.is_locked) {
-            await updateSignField(field.id, { is_locked: true });
-        }
+    const created = await createSigningLinkForFreeSlot(link);
+    if (created !== "created") {
+        const errors = {
+            not_found: ["Document not found", 404],
+            document_signed: ["This document is already fully signed.", 409],
+            invalid_signer: ["Choose a valid signatory.", 400],
+            slot_taken: [`Signatory #${signer_index} already has an active or completed signing link. Cancel the active link first.`, 409],
+        } as const;
+        const [error, status] = errors[created];
+        return NextResponse.json({ error }, { status });
     }
 
     // Audit log

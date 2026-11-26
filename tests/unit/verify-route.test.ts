@@ -9,10 +9,12 @@ const db = vi.hoisted(() => ({
   getSignFields: vi.fn(),
   getSigningLinkById: vi.fn(),
   getSigningSession: vi.fn(),
+  removeDocumentsCreatedBefore: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => db);
-vi.mock("bcryptjs", () => ({ default: { compareSync: vi.fn(() => true) } }));
+const bcrypt = vi.hoisted(() => ({ compare: vi.fn(async () => true) }));
+vi.mock("bcryptjs", () => ({ default: bcrypt }));
 
 import { GET, POST } from "@/app/api/sign/[linkId]/verify/route";
 
@@ -33,6 +35,7 @@ const document = {
   status: "active",
   original_pdf_path: "doc-a.pdf",
   signed_pdf_path: null,
+  created_at: new Date().toISOString(),
 };
 
 beforeEach(() => {
@@ -45,6 +48,7 @@ beforeEach(() => {
   ]);
   db.createSigningSession.mockResolvedValue(undefined);
   db.getSigningSession.mockResolvedValue(undefined);
+  db.removeDocumentsCreatedBefore.mockResolvedValue({ documentIds: [], fileKeys: [] });
 });
 
 describe("POST signing verification", () => {
@@ -69,7 +73,7 @@ describe("POST signing verification", () => {
         title: "Employment agreement",
         status: "active",
         signed_pdf_path: null,
-        pdf_url: "/api/uploads/doc-a.pdf",
+        pdf_url: "/api/sign/link-a/document",
       },
     });
     expect(body.fields).toHaveLength(1);
@@ -87,6 +91,21 @@ describe("POST signing verification", () => {
   });
 });
 
+describe("POST signing verification - throttling", () => {
+  it("blocks a caller after repeated wrong passwords", async () => {
+    bcrypt.compare.mockResolvedValue(false);
+    const attempt = () => POST(new NextRequest("http://localhost/api/sign/link-t/verify", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "203.0.113.9" },
+      body: JSON.stringify({ password: "guess" }),
+    }), { params: Promise.resolve({ linkId: "link-t" }) });
+
+    for (let i = 0; i < 10; i += 1) expect((await attempt()).status).toBe(401);
+    expect((await attempt()).status).toBe(429);
+    bcrypt.compare.mockResolvedValue(true);
+  });
+});
+
 describe("GET signing verification", () => {
   it("rejects a missing session cookie", async () => {
     const response = await GET(new NextRequest("http://localhost/api/sign/link-a/verify"), { params: Promise.resolve({ linkId: "link-a" }) });
@@ -101,7 +120,18 @@ describe("GET signing verification", () => {
 
     const response = await GET(request, { params: Promise.resolve({ linkId: "link-a" }) });
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({ verified: true, document: { pdf_url: "/api/uploads/doc-a.pdf" } });
+    await expect(response.json()).resolves.toMatchObject({ verified: true, document: { pdf_url: "/api/sign/link-a/document" } });
+  });
+
+  it("refuses access once the document is past its retention period", async () => {
+    db.getSigningSession.mockResolvedValue({ link_id: "link-a" });
+    db.getDocumentById.mockResolvedValue({ ...document, created_at: new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString() });
+    const request = new NextRequest("http://localhost/api/sign/link-a/verify", {
+      headers: { cookie: "esign_sign_session=opaque-session-token" },
+    });
+
+    const response = await GET(request, { params: Promise.resolve({ linkId: "link-a" }) });
+    expect(response.status).toBe(410);
   });
 
   it.each(["expired", "cross-link"])("rejects an %s session", async () => {

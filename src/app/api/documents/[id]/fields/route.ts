@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getDocumentById, getSignFields, createSignField, deleteSignFields, updateDocument, createAuditLog } from "@/lib/db";
-import type { SignField, AuditLog } from "@/lib/db";
+import { getSignFields, replaceSignFields, createAuditLog } from "@/lib/db";
+import type { AuditLog } from "@/lib/db";
 import { generateId } from "@/lib/utils";
 
 // GET /api/documents/:id/fields - Get sign fields for a document
@@ -39,48 +39,26 @@ export async function POST(
         return NextResponse.json({ error: "One or more signature fields are invalid." }, { status: 400 });
     }
 
-    const document = await getDocumentById(id);
-    if (!document) {
+    const result = await replaceSignFields(id, fields.map(({ page_number, x, y, width, height, signer_index }) => ({ page_number, x, y, width, height, signer_index })));
+    if (result.status === "not_found") {
         return NextResponse.json({ error: "Document not found" }, { status: 404 });
     }
-
-    // Delete existing fields for this document
-    await deleteSignFields(id);
-
-    // Insert new fields
-    const now = new Date().toISOString();
-    for (const field of fields) {
-        const newField: SignField = {
-            id: generateId(),
-            document_id: id,
-            page_number: field.page_number,
-            x: field.x,
-            y: field.y,
-            width: field.width,
-            height: field.height,
-            signer_index: field.signer_index,
-            created_at: now,
-            is_locked: false,
-        };
-        await createSignField(newField);
+    if (result.status === "document_signed") {
+        return NextResponse.json({ error: "This document is fully signed, so its fields can no longer change." }, { status: 409 });
+    }
+    if (result.status === "locked") {
+        return NextResponse.json({ error: `Signatory #${result.signer_index} already has a signing link, so their fields are locked. Cancel the link first to change them.` }, { status: 409 });
     }
 
-    // Update document status to active if it was draft
-    if (document.status === 'draft') {
-        await updateDocument(id, { status: 'active' });
-    }
-
-    // Audit log
     const auditLog: AuditLog = {
         id: generateId(),
         document_id: id,
         action: 'fields_saved',
         details: `${fields.length} sign field(s) saved.`,
         actor: 'admin',
-        created_at: now,
+        created_at: new Date().toISOString(),
     };
     await createAuditLog(auditLog);
 
-    const updatedFields = await getSignFields(id);
-    return NextResponse.json(updatedFields);
+    return NextResponse.json(result.fields);
 }

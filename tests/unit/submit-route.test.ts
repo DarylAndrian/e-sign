@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
   getSignFields: vi.fn(),
   getSigningLinkById: vi.fn(),
   getSigningLinks: vi.fn(),
+  getSigningSession: vi.fn(),
   recordSigningSubmission: vi.fn(),
   rollbackSigningSubmission: vi.fn(),
 }));
@@ -55,6 +56,28 @@ beforeEach(() => {
   }));
   db.rollbackSigningSubmission.mockResolvedValue(true);
   db.completeDocumentSigning.mockResolvedValue("completed");
+  db.getSigningSession.mockResolvedValue({ link_id: "link-a" });
+});
+
+function submitRequest(linkId: string, withSession = true) {
+  const form = new FormData();
+  form.append("signature", signaturePng());
+  return new Request(`http://localhost/api/sign/${linkId}/submit`, {
+    method: "POST",
+    headers: withSession ? { cookie: "esign_sign_session=opaque-session-token" } : {},
+    body: form,
+  });
+}
+
+describe("POST signature submission - access", () => {
+  it("rejects a submission without a password-verified session", async () => {
+    db.getSigningSession.mockResolvedValue(undefined);
+    const { NextRequest } = await import("next/server");
+    const response = await POST(new NextRequest(submitRequest("link-a", false)), { params: Promise.resolve({ linkId: "link-a" }) });
+    expect(response.status).toBe(401);
+    expect(db.recordSigningSubmission).not.toHaveBeenCalled();
+    expect(storage.storeFile).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST signature submission - completion threshold", () => {
@@ -98,16 +121,10 @@ describe("POST signature submission - completion threshold", () => {
       { id: "field-a", signer_index: 1, page_number: 1, x: 10, y: 20, width: 30, height: 10 },
     ]);
 
-    const request = new Request("http://localhost/api/sign/link-a/submit", {
-      method: "POST",
-      body: (() => {
-        const form = new FormData();
-        form.append("signature", signaturePng());
-        return form;
-      })(),
-    });
+    const { NextRequest } = await import("next/server");
+    const request = new NextRequest(submitRequest("link-a"));
 
-    const response = await POST(request as never, { params: Promise.resolve({ linkId: "link-a" }) });
+    const response = await POST(request, { params: Promise.resolve({ linkId: "link-a" }) });
     const body = await response.json();
 
     expect(response.status).toBe(200);
@@ -149,16 +166,10 @@ describe("POST signature submission - completion threshold", () => {
     ]);
     db.getSignFields.mockResolvedValue([]);
 
-    const request = new Request("http://localhost/api/sign/link-1/submit", {
-      method: "POST",
-      body: (() => {
-        const form = new FormData();
-        form.append("signature", signaturePng());
-        return form;
-      })(),
-    });
+    const { NextRequest } = await import("next/server");
+    const request = new NextRequest(submitRequest("link-1"));
 
-    const response = await POST(request as never, { params: Promise.resolve({ linkId: "link-1" }) });
+    const response = await POST(request, { params: Promise.resolve({ linkId: "link-1" }) });
     const body = await response.json();
 
     expect(response.status).toBe(200);

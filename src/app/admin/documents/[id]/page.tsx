@@ -26,8 +26,8 @@ import { AppShell, PageHeader } from "@/components/AppShell";
 import { InlineAlert, PageError, PageLoading, Spinner, Toast } from "@/components/Feedback";
 import { PdfWorkspace, type PdfField } from "@/components/PdfWorkspace";
 import { Badge, Button, Card, Dialog, FieldLabel, Input, Select } from "@/components/ui/primitives";
-import type { DocumentDetailData, SigningLink } from "@/lib/api-types";
-import { friendlyError, requestJson } from "@/lib/client";
+import { expiryLabel, type DocumentDetailData, type SigningLink } from "@/lib/api-types";
+import { friendlyError, RequestError, requestJson } from "@/lib/client";
 
 function generatedPassword() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*";
@@ -128,11 +128,18 @@ export default function DocumentDetail() {
       setFieldsSaved(true);
       window.setTimeout(() => setFieldsSaved(false), 2400);
     } catch (error) {
-      setFieldsError(friendlyError(error, "We couldn't save your field changes."));
+      if (error instanceof RequestError && error.status === 409) {
+        // Server refused a change to locked fields: reload the stored layout.
+        fieldsDirty.current = false;
+        setLinkError(error.message);
+        await fetchDoc();
+      } else {
+        setFieldsError(friendlyError(error, "We couldn't save your field changes."));
+      }
     } finally {
       setFieldsSaving(false);
     }
-  }, [docId]);
+  }, [docId, fetchDoc]);
 
   const handleFieldsChange = (fields: PdfField[]) => {
     if (!doc || doc.status === "signed") return;
@@ -227,7 +234,7 @@ export default function DocumentDetail() {
       <PageHeader
         eyebrow="Document setup"
         title={doc.title}
-        description={`${doc.fields.length} signature field${doc.fields.length === 1 ? "" : "s"} · ${completedLinks}/${effectiveSignatoryCount} signatories completed`}
+        description={`${doc.fields.length} signature field${doc.fields.length === 1 ? "" : "s"} · ${completedLinks}/${effectiveSignatoryCount} signatories completed · ${expiryLabel(doc.expires_at)} (${formatDate(doc.expires_at)})`}
         actions={<Badge tone={doc.status === "signed" ? "success" : doc.status === "active" ? "primary" : "neutral"}>{doc.status === "active" ? "in progress" : doc.status}</Badge>}
       />
 
